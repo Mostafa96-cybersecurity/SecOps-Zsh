@@ -1171,16 +1171,48 @@ cat > "$P10K_TMP" <<'P10K_CONFIG'
 typeset -g POWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD=true
 typeset -g POWERLEVEL9K_MODE=nerdfont-complete
 typeset -g POWERLEVEL9K_PROMPT_ADD_NEWLINE=false
-# Custom Powerlevel10k segment: VPN IP (tun0 / tap0 / wg0 / ppp0)
+# Custom Powerlevel10k segment: active VPN IP (any tun*/tap*/wg*/ppp*)
 prompt_vpn_ip() {
   local iface ip
-  for iface in tun0 tap0 wg0 ppp0; do
-    ip="$(ip -4 addr show dev "$iface" 2>/dev/null | awk '/inet / {print $2; exit}' | cut -d/ -f1)"
-    if [[ -n "$ip" ]]; then
+  while read -r iface ip; do
+    if [[ "$iface" == (tun*|tap*|wg*|ppp*) && -n "$ip" ]]; then
       p10k segment -f 45 -t "⇄ ${ip}"
       return
     fi
-  done
+  done < <(ip -4 -o addr show 2>/dev/null | awk '{split($4,a,"/"); print $2, a[1]}')
+}
+
+# Custom Powerlevel10k segment: Public IP (30m cache, hideable via no-public-ip) + smart egress route toward $TARGET
+prompt_egress_ip() {
+  local cache="$HOME/.cache/secops-pubip" flag="$HOME/.config/secops-no-public-ip" route_out dev pub_ip
+
+  if [[ ! -f "$flag" && "${SECOPS_HIDE_PUBIP:-0}" != "1" ]]; then
+    if [[ ! -s "$cache" ]] || [[ -n "$(find "$cache" -mmin +30 2>/dev/null)" ]]; then
+      mkdir -p "$HOME/.cache"
+      pub_ip="$(curl -4 -fsS --max-time 2 https://api.ipify.org 2>/dev/null || curl -4 -fsS --max-time 2 https://icanhazip.com 2>/dev/null || curl -4 -fsS --max-time 2 https://ifconfig.me 2>/dev/null || true)"
+      pub_ip="${pub_ip//[[:space:]]/}"
+      if [[ "$pub_ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        printf '%s\n' "$pub_ip" > "$cache"
+      fi
+    fi
+    [[ -s "$cache" ]] && pub_ip="$(<"$cache")"
+
+    if [[ -n "$pub_ip" ]]; then
+      p10k segment -f 221 -t "PUB:${pub_ip}"
+    fi
+  fi
+
+  if [[ -n "${TARGET:-}" && "$TARGET" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    route_out="$(ip -4 route get "$TARGET" 2>/dev/null | head -n1)"
+    dev="$(awk '{for(i=1;i<=NF;i++) if($i=="dev") {print $(i+1); exit}}' <<< "$route_out")"
+    if [[ -n "$dev" ]]; then
+      if [[ "$dev" == (tun*|tap*|wg*|ppp*) ]]; then
+        p10k segment -f 45 -t "via:${dev}"
+      else
+        p10k segment -f 221 -t "via:${dev}"
+      fi
+    fi
+  fi
 }
 
 # Custom Powerlevel10k segment: active target set via settarget
@@ -1191,7 +1223,7 @@ prompt_target() {
 }
 
 typeset -g POWERLEVEL9K_LEFT_PROMPT_ELEMENTS=(os_icon context vpn_ip target dir vcs newline prompt_char)
-typeset -g POWERLEVEL9K_RIGHT_PROMPT_ELEMENTS=(status command_execution_time time)
+typeset -g POWERLEVEL9K_RIGHT_PROMPT_ELEMENTS=(egress_ip status command_execution_time time)
 
 typeset -g POWERLEVEL9K_LEFT_SEGMENT_SEPARATOR=''
 typeset -g POWERLEVEL9K_RIGHT_SEGMENT_SEPARATOR=''
@@ -1394,15 +1426,22 @@ lab-end() {
 
 # Pentester workflow helpers
 vpnip() {
-  local iface ip
-  for iface in tun0 tap0 wg0 ppp0; do
-    ip="$(ip -4 addr show dev "$iface" 2>/dev/null | awk '/inet / {print $2; exit}' | cut -d/ -f1)"
-    if [[ -n "$ip" ]]; then
+  local iface ip cache="$HOME/.cache/secops-pubip"
+  while read -r iface ip; do
+    if [[ "$iface" == (tun*|tap*|wg*|ppp*) && -n "$ip" ]]; then
       printf '%s\n' "$ip"
       return 0
     fi
-  done
-  hostname -I 2>/dev/null | awk '{print $1}'
+  done < <(ip -4 -o addr show 2>/dev/null | awk '{split($4,a,"/"); print $2, a[1]}')
+  ip="$(curl -4 -fsS --max-time 2 https://api.ipify.org 2>/dev/null || curl -4 -fsS --max-time 2 https://icanhazip.com 2>/dev/null || curl -4 -fsS --max-time 2 https://ifconfig.me 2>/dev/null || true)"
+  ip="${ip//[[:space:]]/}"
+  if [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    mkdir -p "$HOME/.cache"
+    printf '%s\n' "$ip" > "$cache"
+    printf '%s\n' "$ip"
+    return 0
+  fi
+  [[ -s "$cache" ]] && cat "$cache"
 }
 
 settarget() {
@@ -1421,6 +1460,49 @@ cleartarget() {
   unset TARGET
   (( $+functions[p10k] )) && p10k reload
   printf '[TARGET] cleared\n'
+}
+
+no-public-ip() {
+  local flag="$HOME/.config/secops-no-public-ip"
+  case "${1:-on}" in
+    -h|--help)
+      printf 'Usage: no-public-ip [on|off|status]\n'
+      printf 'Hides PUB:<ip> from the prompt (persists across new shells).\n'
+      printf 'Show again with: show-public-ip  (or: no-public-ip off)\n'
+      return 0
+      ;;
+    status)
+      if [[ -f "$flag" || "${SECOPS_HIDE_PUBIP:-0}" == "1" ]]; then
+        printf '[PUB-IP] hidden (privacy mode ON)\n'
+      else
+        printf '[PUB-IP] visible\n'
+      fi
+      return 0
+      ;;
+    off)
+      show-public-ip
+      return $?
+      ;;
+    on)
+      mkdir -p "$HOME/.config"
+      : > "$flag"
+      chmod 600 "$flag"
+      export SECOPS_HIDE_PUBIP=1
+      (( $+functions[p10k] )) && p10k reload
+      printf '[PUB-IP] hidden (privacy mode ON)\n'
+      ;;
+    *)
+      printf 'Usage: no-public-ip [on|off|status]\n'
+      return 2
+      ;;
+  esac
+}
+
+show-public-ip() {
+  rm -f -- "$HOME/.config/secops-no-public-ip"
+  unset SECOPS_HIDE_PUBIP
+  (( $+functions[p10k] )) && p10k reload
+  printf '[PUB-IP] visible\n'
 }
 
 serve() {
@@ -1514,6 +1596,7 @@ for target, data in pending:
         raise
     print(f"Installed root-owned private configuration: {target}")
 PY_ROOT_CONFIG
+sudo rm -rf -- /root/.cache/p10k-* /root/.cache/p10k-dump-* 2>/dev/null || true
 
 fi
 
