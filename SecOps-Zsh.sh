@@ -1272,7 +1272,8 @@ lab-start() {
     printf 'Usage: lab-start <target-name>\n'
     return 2
   fi
-  if [[ "$1" =~ '[^[:alnum:]._-]' || "$1" == "." || "$1" == ".." ]]; then
+  local valid_re='^[[:alnum:]._-]+$'
+  if [[ ! "$1" =~ $valid_re || "$1" == "." || "$1" == ".." ]]; then
     printf 'Target names may contain only letters, digits, dots, underscores and hyphens.\n'
     return 2
   fi
@@ -1594,3 +1595,12 @@ log "Done. Close and reopen the terminal session."
 log "If Powerlevel10k icons appear as boxes, select an installed Nerd Font in your terminal."
 log "Starting read-only local security audit..."
 audit_main
+
+if [[ -t 0 && -t 1 && -x "$ZSH_BIN" ]]; then
+  printf '\n[%s] Switch this terminal into your new Zsh session now? [Y/n] ' "$APP"
+  read -r _secops_switch_zsh || true
+  if [[ -z "${_secops_switch_zsh:-}" || "${_secops_switch_zsh}" =~ ^([yY]|[yY][eE][sS])$ ]]; then
+    log "Launching Zsh login shell ($ZSH_BIN -l)..."
+    exec "$ZSH_BIN" -l
+  fi
+fi
