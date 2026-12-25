@@ -4,6 +4,8 @@
 
 **A Hardened, Portable, and OPSEC-Ready Zsh Environment for Penetration Testers, Red/Blue Teamers & SecOps Engineers**
 
+**Designed & Maintained by [Mostafa Mohamed (`Scorpion.OpS`)](https://github.com/Mostafa96-cybersecurity)**
+
 ![Platform](https://img.shields.io/badge/Platform-Parrot%20%7C%20Kali%20%7C%20Debian%20%7C%20Ubuntu-2ea44f?style=for-the-badge&logo=linux&logoColor=white) ![Shell](https://img.shields.io/badge/Shell-Zsh%20%2B%20Oh%20My%20Zsh%20%2B%20P10k-007ACC?style=for-the-badge&logo=gnu-bash&logoColor=white) ![Security](https://img.shields.io/badge/Supply%20Chain-Pinned%20Git%20SHAs-critical?style=for-the-badge&logo=git&logoColor=white) ![Audit](https://img.shields.io/badge/Audit-Read--Only%20Mode-informational?style=for-the-badge&logo=shield&logoColor=white) ![Python](https://img.shields.io/badge/Python-PEP%20668%20Safe%20\(pipx\)-3776AB?style=for-the-badge&logo=python&logoColor=white)
 
 </div>
@@ -13,32 +15,34 @@
 ## 📑 Table of Contents
 
  1. [Overview & Design Philosophy](#-overview--design-philosophy)
- 2. [Core Features](#-core-features)
- 3. [Supported Operating Systems](#-supported-operating-systems)
- 4. [Quick Start](#-quick-start)
- 5. [CLI Reference](#-cli-reference)
- 6. [Prompt Layout & Smart Egress Routing](#-prompt-layout--smart-egress-routing)
- 7. [Privacy Mode (`no-public-ip`)](#-privacy-mode-no-public-ip)
- 8. [Built-in Workflow Helpers](#-built-in-workflow-helpers)
+ 2. [Demo & Screenshots](#-demo--screenshots)
+ 3. [Core Features](#-core-features)
+ 4. [Supported Operating Systems](#-supported-operating-systems)
+ 5. [Quick Start](#-quick-start)
+ 6. [CLI Reference](#-cli-reference)
+ 7. [Prompt Layout & Smart Egress Routing](#-prompt-layout--smart-egress-routing)
+ 8. [Privacy Mode (`no-public-ip`)](#-privacy-mode-no-public-ip)
+ 9. [Built-in Workflow Helpers](#-built-in-workflow-helpers)
     * [Target & Network Utilities](#target--network-utilities)
     * [Lab Session Management (`lab-*`)](#lab-session-management-lab-)
     * [Productivity Aliases](#productivity-aliases)
- 9. [Complete Tools Inventory & Detailed Descriptions](#-complete-tools-inventory--detailed-descriptions)
-    * [1. Core Shell, Multiplexing & System Essentials](#1-core-shell-multiplexing--system-essentials)
-    * [2. Networking, Reconnaissance & Penetration Testing](#2-networking-reconnaissance--penetration-testing)
-    * [3. Security Auditing, Integrity & Hardening](#3-security-auditing-integrity--hardening)
-    * [4. Search, Navigation & Productivity Utilities](#4-search-navigation--productivity-utilities)
-    * [5. Development, Debugging & Linting Toolchain](#5-development-debugging--linting-toolchain)
-    * [6. Python CLI Tools (`pipx` / PEP 668 Safe)](#6-python-cli-tools-pipx--pep-668-safe)
 10. [Security Audit & Hardening Engine](#-security-audit--hardening-engine)
     * [Local Configuration Audit (`--audit`)](#1-local-configuration-audit---audit)
     * [Package Security Audit (`--audit-packages`)](#2-package-security-audit---audit-packages)
     * [Allowlisted Permission Remediation (`--fix-permissions`)](#3-allowlisted-permission-remediation---fix-permissions)
-11. [Directory Structure](#-directory-structure)
-12. [Wave Terminal Integration](#-wave-terminal-integration)
-13. [Pinned Upstream Revisions](#-pinned-upstream-revisions)
-14. [Troubleshooting](#-troubleshooting)
-15. [Limitations & Disclaimer](#-limitations--disclaimer)
+11. [Complete Tools Inventory](#-complete-tools-inventory)
+    * [Core Shell, Multiplexing & System Essentials](#1-core-shell-multiplexing--system-essentials)
+    * [Networking, Reconnaissance & Penetration Testing](#2-networking-reconnaissance--penetration-testing)
+    * [Security Auditing, Integrity & Hardening](#3-security-auditing-integrity--hardening)
+    * [Search, Navigation & Productivity Utilities](#4-search-navigation--productivity-utilities)
+    * [Development, Debugging & Linting Toolchain](#5-development-debugging--linting-toolchain)
+    * [Python CLI Tools (`pipx` / PEP 668 Safe)](#6-python-cli-tools-pipx--pep-668-safe)
+12. [Directory Structure](#-directory-structure)
+13. [Wave Terminal Integration](#-wave-terminal-integration)
+14. [Pinned Upstream Revisions](#-pinned-upstream-revisions)
+15. [Troubleshooting](#-troubleshooting)
+16. [Limitations & Disclaimer](#-limitations--disclaimer)
+17. [Author & Credits](#-author--credits)
 
 ---
 
@@ -58,6 +62,51 @@ Unlike typical dotfile installers that pipe remote scripts directly into a shell
 | Real public IP leaked during demos/recordings | One-command persistent **Privacy Mode (`no-public-ip`)** hides `PUB:<ip>` while keeping `via:<dev>` active. |
 | Breaking system Python on Debian 12+/Kali/Ubuntu | Uses **`pipx`** exclusively for pinned Python CLI tools (`ruff`, `pytest`), keeping system Python untouched (PEP 668 compliant). |
 | Risky `chmod -R` remediation scripts | `--fix-permissions` is **strictly allowlisted** and only ever *tightens* bits (`current & baseline`) after interactive confirmation. |
+
+---
+
+## 📸 Demo & Screenshots
+
+*(Live terminal mockups using generic RFC 5737 documentation IPs. Upload your sanitized screenshots inside an `assets/` folder in your repository to display them here.)*
+
+### Screenshots Preview
+
+<!-- Uncomment these lines once you add your screenshots to the assets/ directory --> <!-- ![SecOps-Zsh Main Prompt](assets/demo-prompt.png) ![SecOps-Zsh Security Audit](assets/demo-audit.png) ![SecOps-Zsh Lab Session](assets/demo-lab.png) -->
+
+### 1. Active Engagement Prompt (VPN + Target + Smart Egress Route)
+
+```text
+╭─   user@host  ⇄ 10.0.0.2  ◎ 198.51.100.25  ~/Projects/Pentest-Tools/sessions/lab01  main   PUB:203.0.113.10  via:tun0   01-01-2026  12:00:00
+╰─  ❯ settarget 198.51.100.25
+[TARGET] 198.51.100.25
+
+╭─   [LAB:lab01] user@host  ⇄ 10.0.0.2  ◎ 198.51.100.25  ~/Projects/Pentest-Tools/sessions/lab01  main   via:tun0   01-01-2026  12:00:05
+╰─  ❯ no-public-ip
+[PUB-IP] hidden (privacy mode ON)
+```
+
+### 2. Built-in Read-Only Security Audit (`--audit`)
+
+```text
+============================================================
+ SecOps-Zsh | LOCAL SECURITY AUDIT
+============================================================
+[INFO] Account: user (UID 1000); home: /home/user; host: host
+[INFO] Audit mode is read-only. It does not alter files, permissions, services, or accounts.
+[PASS] Protected system file matches its expected owner/group/mode: /etc/passwd (root:root 644).
+[PASS] Protected system file matches its expected owner/group/mode: /etc/shadow (root:shadow 640).
+[PASS] Current account is not in the docker group.
+[PASS] Managed Zsh file is owned by the current user and private (0600): /home/user/.zshrc.
+[PASS] Managed Zsh file is owned by the current user and private (0600): /home/user/.p10k.zsh.
+[PASS] No exposed group/other-writable PATH directories were found (duplicate PATH entries ignored).
+
+-------------------- AUDIT SUMMARY --------------------
+Checks reported: 32
+High-risk findings: 0
+Review items: 1
+[INFO] Read-only audit completed. No remediation was applied.
+-------------------------------------------------------
+```
 
 ---
 
@@ -89,8 +138,8 @@ Unlike typical dotfile installers that pipe remote scripts directly into a shell
 ## 🚀 Quick Start
 
 ```bash
-# 1. Clone the repository (or place SecOps-Zsh.sh in a working directory)
-git clone <your-repo-url> SecOps-Zsh
+# 1. Clone the repository
+git clone https://github.com/Mostafa96-cybersecurity/SecOps-Zsh.git
 cd SecOps-Zsh
 
 # 2. Make the installer executable
@@ -208,7 +257,37 @@ no-public-ip -h        # Display help
 
 ---
 
-## 🧰 Complete Tools Inventory & Detailed Descriptions
+## 🛡 Security Audit & Hardening Engine
+
+### 1. Local Configuration Audit (`--audit`)
+
+A strictly **read-only** audit that classifies findings into `[PASS]`, `[REVIEW]`, `[HIGH RISK]`, and `[INFO]`:
+
+1. **Critical System File Baselines**: Verifies ownership, group, mode, and symlink status for `/etc/passwd`, `/etc/group`, `/etc/shadow`, `/etc/gshadow`, `/etc/sudoers`, `/etc/sudoers.d/*`, `/etc/ld.so.preload`, `/etc/ld.so.conf`, `/etc/ssh/ssh_host_*_key*`, and `/etc/ssh/sshd_config`.
+2. **Sudo Policy Validation**: Checks syntax with `visudo -c` and inspects non-interactive `sudo -n -l` output for `NOPASSWD` rules.
+3. **High-Privilege Groups & Container Sockets**: Evaluates `docker`, `lxd`, and `disk` group membership and checks effective writability of standard Docker/Podman sockets (`/run/docker.sock`, `/var/run/docker.sock`, `/run/podman/podman.sock`, `/run/user/<uid>/podman/podman.sock`).
+4. **Home & Shell Startup Files**: Ensures `$HOME` is owned by the current user and not group/world-writable; checks `~/.zshrc`, `~/.p10k.zsh`, `~/.zshenv`, `~/.zprofile`, `~/.bashrc`, and `~/.profile` for symlinks, ownership, and ACL-aware reachability.
+5. **PATH & World-Writable Directories**: Deduplicates `PATH` entries and reports exposed group/other-writable directories as well as world-writable directories missing the sticky bit across `/etc`, `/usr/local`, `/opt`, `/var/spool`, `/home`, `/tmp`, and `/var/tmp`.
+6. **SUID/SGID & Linux Capabilities**: Scans standard executable directories (`/usr/bin`, `/usr/sbin`, `/bin`, `/sbin`, `/usr/local/bin`, `/usr/local/sbin`) for risky SUID/SGID files and enumerates file capabilities via `getcap`.
+7. **Scheduled Tasks & Startup Paths**: Audits `/etc/cron.*`, `/var/spool/cron`, systemd unit directories, `/etc/profile.d`, `/etc/pam.d`, and `/etc/ld.so.conf.d` (correctly recognizing Debian-family per-user crontabs owned by `<user>:crontab` with mode `0600`).
+
+### 2. Package Security Audit (`--audit-packages`)
+
+* Counts installed `dpkg` packages and upgradable APT packages.
+* Runs `debsums -c` (when installed) to flag altered package files.
+* Runs `debsecan --format detail` on Debian hosts to surface Debian Security Tracker CVE advisories.
+* Audits `/etc/apt/sources.list` and `/etc/apt/sources.list.d/*` for plaintext `http://` repositories (automatically redacting embedded credentials if present).
+* Reports summary counts of SUID/SGID binaries and capability-enabled files.
+
+### 3. Allowlisted Permission Remediation (`--fix-permissions`)
+
+* **Preview First**: Shows every proposed `owner:group mode` change and skips unsafe paths (symlinks or non-regular files).
+* **Tighten-Only Bitmask**: Computes `target = current & baseline` so it can **never** grant new permission bits.
+* **TOCTOU Check & Validation**: Re-verifies file type immediately before running `sudo chown`/`chmod`, creates `0600` backups for `~/.zshrc` and `~/.p10k.zsh`, and validates sudo policy with `visudo -c`.
+
+---
+
+## 🧰 Complete Tools Inventory
 
 SecOps-Zsh installs a curated stack of **Core (required)** and **Optional (best-effort)** tools resolved dynamically against your distribution's APT repositories.
 
@@ -290,36 +369,6 @@ Installed inside isolated `pipx` virtual environments so the OS Python remains c
 
 ---
 
-## 🛡 Security Audit & Hardening Engine
-
-### 1. Local Configuration Audit (`--audit`)
-
-A strictly **read-only** audit that classifies findings into `[PASS]`, `[REVIEW]`, `[HIGH RISK]`, and `[INFO]`:
-
-1. **Critical System File Baselines**: Verifies ownership, group, mode, and symlink status for `/etc/passwd`, `/etc/group`, `/etc/shadow`, `/etc/gshadow`, `/etc/sudoers`, `/etc/sudoers.d/*`, `/etc/ld.so.preload`, `/etc/ld.so.conf`, `/etc/ssh/ssh_host_*_key*`, and `/etc/ssh/sshd_config`.
-2. **Sudo Policy Validation**: Checks syntax with `visudo -c` and inspects non-interactive `sudo -n -l` output for `NOPASSWD` rules.
-3. **High-Privilege Groups & Container Sockets**: Evaluates `docker`, `lxd`, and `disk` group membership and checks effective writability of standard Docker/Podman sockets (`/run/docker.sock`, `/var/run/docker.sock`, `/run/podman/podman.sock`, `/run/user/<uid>/podman/podman.sock`).
-4. **Home & Shell Startup Files**: Ensures `$HOME` is owned by the current user and not group/world-writable; checks `~/.zshrc`, `~/.p10k.zsh`, `~/.zshenv`, `~/.zprofile`, `~/.bashrc`, and `~/.profile` for symlinks, ownership, and ACL-aware reachability.
-5. **PATH & World-Writable Directories**: Deduplicates `PATH` entries and reports exposed group/other-writable directories as well as world-writable directories missing the sticky bit across `/etc`, `/usr/local`, `/opt`, `/var/spool`, `/home`, `/tmp`, and `/var/tmp`.
-6. **SUID/SGID & Linux Capabilities**: Scans standard executable directories (`/usr/bin`, `/usr/sbin`, `/bin`, `/sbin`, `/usr/local/bin`, `/usr/local/sbin`) for risky SUID/SGID files and enumerates file capabilities via `getcap`.
-7. **Scheduled Tasks & Startup Paths**: Audits `/etc/cron.*`, `/var/spool/cron`, systemd unit directories, `/etc/profile.d`, `/etc/pam.d`, and `/etc/ld.so.conf.d` (correctly recognizing Debian-family per-user crontabs owned by `<user>:crontab` with mode `0600`).
-
-### 2. Package Security Audit (`--audit-packages`)
-
-* Counts installed `dpkg` packages and upgradable APT packages.
-* Runs `debsums -c` (when installed) to flag altered package files.
-* Runs `debsecan --format detail` on Debian hosts to surface Debian Security Tracker CVE advisories.
-* Audits `/etc/apt/sources.list` and `/etc/apt/sources.list.d/*` for plaintext `http://` repositories (automatically redacting embedded credentials if present).
-* Reports summary counts of SUID/SGID binaries and capability-enabled files.
-
-### 3. Allowlisted Permission Remediation (`--fix-permissions`)
-
-* **Preview First**: Shows every proposed `owner:group mode` change and skips unsafe paths (symlinks or non-regular files).
-* **Tighten-Only Bitmask**: Computes `target = current & baseline` so it can **never** grant new permission bits.
-* **TOCTOU Check & Validation**: Re-verifies file type immediately before running `sudo chown`/`chmod`, creates `0600` backups for `~/.zshrc` and `~/.p10k.zsh`, and validates sudo policy with `visudo -c`.
-
----
-
 ## 📂 Directory Structure
 
 ```text
@@ -383,3 +432,12 @@ To guarantee deterministic and auditable builds, SecOps-Zsh pins upstream checko
 * `--audit` is a **local configuration audit**, not a CVE scanner, exploit verification tool, or EDR. It cannot guarantee that a host is free of vulnerabilities.
 * SUID/SGID and container socket checks cover **standard system paths** only; custom application paths are outside its scope.
 * Always review exported command logs (`lab-log`) and `tmux` pane logs before sharing, as terminal sessions may contain credentials, API keys, or session tokens.
+
+---
+
+## 👨‍💻 Author & Credits
+
+Designed and maintained by **Mostafa Mohamed** (`Scorpion.OpS`).
+
+* **GitHub:** [@Mostafa96-cybersecurity](https://github.com/Mostafa96-cybersecurity)
+* **Project:** [SecOps-Zsh](https://github.com/Mostafa96-cybersecurity/SecOps-Zsh)
