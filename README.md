@@ -6,13 +6,43 @@
 
 ![Platform](https://img.shields.io/badge/Platform-Parrot%20%7C%20Kali%20%7C%20Debian%20%7C%20Ubuntu-2ea44f?style=for-the-badge&logo=linux&logoColor=white) ![Shell](https://img.shields.io/badge/Shell-Zsh%20%2B%20Oh%20My%20Zsh%20%2B%20P10k-007ACC?style=for-the-badge&logo=gnu-bash&logoColor=white) ![Security](https://img.shields.io/badge/Supply%20Chain-Pinned%20Git%20SHAs-critical?style=for-the-badge&logo=git&logoColor=white) ![Audit](https://img.shields.io/badge/Audit-Read--Only%20Mode-informational?style=for-the-badge&logo=shield&logoColor=white) ![Python](https://img.shields.io/badge/Python-PEP%20668%20Safe%20\(pipx\)-3776AB?style=for-the-badge&logo=python&logoColor=white)
 
-[Quick Start](#-quick-start) • [Features](#-core-features) • [Prompt & Egress](#-prompt-layout--smart-egress-routing) • [Helpers](#-built-in-workflow-helpers) • [Security Audit](#-security-audit--hardening-engine) • [CLI Reference](#-cli-reference) • [Troubleshooting](#-troubleshooting)
-
 </div>
 
 ---
 
-## 📖 Overview
+## 📑 Table of Contents
+
+ 1. [Overview & Design Philosophy](#-overview--design-philosophy)
+ 2. [Core Features](#-core-features)
+ 3. [Supported Operating Systems](#-supported-operating-systems)
+ 4. [Quick Start](#-quick-start)
+ 5. [CLI Reference](#-cli-reference)
+ 6. [Prompt Layout & Smart Egress Routing](#-prompt-layout--smart-egress-routing)
+ 7. [Privacy Mode (`no-public-ip`)](#-privacy-mode-no-public-ip)
+ 8. [Built-in Workflow Helpers](#-built-in-workflow-helpers)
+    * [Target & Network Utilities](#target--network-utilities)
+    * [Lab Session Management (`lab-*`)](#lab-session-management-lab-)
+    * [Productivity Aliases](#productivity-aliases)
+ 9. [Complete Tools Inventory & Detailed Descriptions](#-complete-tools-inventory--detailed-descriptions)
+    * [1. Core Shell, Multiplexing & System Essentials](#1-core-shell-multiplexing--system-essentials)
+    * [2. Networking, Reconnaissance & Penetration Testing](#2-networking-reconnaissance--penetration-testing)
+    * [3. Security Auditing, Integrity & Hardening](#3-security-auditing-integrity--hardening)
+    * [4. Search, Navigation & Productivity Utilities](#4-search-navigation--productivity-utilities)
+    * [5. Development, Debugging & Linting Toolchain](#5-development-debugging--linting-toolchain)
+    * [6. Python CLI Tools (`pipx` / PEP 668 Safe)](#6-python-cli-tools-pipx--pep-668-safe)
+10. [Security Audit & Hardening Engine](#-security-audit--hardening-engine)
+    * [Local Configuration Audit (`--audit`)](#1-local-configuration-audit---audit)
+    * [Package Security Audit (`--audit-packages`)](#2-package-security-audit---audit-packages)
+    * [Allowlisted Permission Remediation (`--fix-permissions`)](#3-allowlisted-permission-remediation---fix-permissions)
+11. [Directory Structure](#-directory-structure)
+12. [Wave Terminal Integration](#-wave-terminal-integration)
+13. [Pinned Upstream Revisions](#-pinned-upstream-revisions)
+14. [Troubleshooting](#-troubleshooting)
+15. [Limitations & Disclaimer](#-limitations--disclaimer)
+
+---
+
+## 📖 Overview & Design Philosophy
 
 **SecOps-Zsh** is a single-file, self-contained Bash installer (`SecOps-Zsh.sh`) that provisions a reproducible, security-hardened **Zsh** workspace on **Debian-family** Linux systems—including cloud VPS instances operating behind NAT.
 
@@ -45,7 +75,7 @@ Unlike typical dotfile installers that pipe remote scripts directly into a shell
 
 ---
 
-## 🖥 Supported Systems
+## 🖥 Supported Operating Systems
 
 | Tier | Distributions | Notes |
 | :--- | :--- | :--- |
@@ -95,8 +125,10 @@ At the end of an interactive installation, you will be prompted to switch direct
 
 ## 🎨 Prompt Layout & Smart Egress Routing
 
+*(Generic placeholder values shown below — RFC 5737 documentation IPs.)*
+
 ```text
-╭─   secops1010@vps01  ⇄ 10.10.14.23  ◎ 10.10.10.20  ~/SecOps-Zsh  main       PUB:92.5.123.130  via:tun1   25-12-2026  21:50:00
+╭─   user@host  ⇄ 10.0.0.2  ◎ 198.51.100.25  ~/SecOps-Zsh  main       PUB:203.0.113.10  via:tun0   01-01-2026  12:00:00
 ╰─  ❯
 ```
 
@@ -176,6 +208,88 @@ no-public-ip -h        # Display help
 
 ---
 
+## 🧰 Complete Tools Inventory & Detailed Descriptions
+
+SecOps-Zsh installs a curated stack of **Core (required)** and **Optional (best-effort)** tools resolved dynamically against your distribution's APT repositories.
+
+### 1. Core Shell, Multiplexing & System Essentials
+
+| Tool / Package | Type | Description |
+| :--- | :---: | :--- |
+| `zsh` | Core | Powerful Unix shell configured with Oh My Zsh, Powerlevel10k, history sharing (`50,000` lines), `AUTO_CD`, and `EXTENDED_GLOB`. |
+| `git` | Core | Distributed version control system used for pinned upstream checkouts and repository workflows. |
+| `curl` | Core | Versatile CLI HTTP/S client used for API testing, file transfers, and public IP lookups. |
+| `ca-certificates` | Core | Common root SSL/TLS certificate bundle required for trusted HTTPS connections. |
+| `passwd` | Core | Provides `chsh` and account management utilities to switch the default login shell to Zsh. |
+| `tmux` | Core | Terminal multiplexer essential for multi-pane engagements and automatic `lab-start` session logging (`pipe-pane`). |
+| `btop` *(fallback: `htop`)* | Core | Interactive terminal resource monitor for CPU, memory, disk, network, and running processes. |
+| `wget` | Optional | Non-interactive network downloader ideal for retrieving payloads, wordlists, and artifacts. |
+| `less` / `man-db` | Optional | Pager with ANSI color support (`LESS='-R'`) and local manual pages (`man`). |
+| `zip` / `unzip` / `tree` | Optional | Archive compression/extraction tools and colorized directory-tree visualization. |
+
+### 2. Networking, Reconnaissance & Penetration Testing
+
+| Tool / Package | Type | Description |
+| :--- | :---: | :--- |
+| `nmap` | Core | Industry-standard network scanner for host discovery, port scanning, service enumeration, and NSE scripting. |
+| `netcat-openbsd` / `netcat-traditional` | Core | Swiss-army knife (`nc`) for TCP/UDP connections, banner grabbing, listeners, and port checks. |
+| `tcpdump` | Core | Lightweight packet analyzer for capturing and inspecting live network traffic directly in the terminal. |
+| `dnsutils` / `bind9-dnsutils` | Core | DNS reconnaissance tools (`dig`, `nslookup`, `host`) for querying records and zone transfers. |
+| `whois` | Core | Queries domain registration, IP block ownership, and ASN information. |
+| `traceroute` | Core | Traces the network path (hops and latency) packets take to reach a target host. |
+| `iproute2` | Core | Modern Linux networking suite (`ip`, `ss`) powering `vpn_ip`, `via:<dev>` egress detection, and `netports`. |
+| `iputils-ping` | Core | ICMP reachability and round-trip latency testing tool (`ping`). |
+| `openssl` | Core | Cryptography toolkit for inspecting TLS/SSL certificates, testing ciphers, hashing, and generating keys. |
+| `arp-scan` | Optional | Layer-2 ARP scanner for fast host discovery on local Ethernet/Wi-Fi segments. |
+| `smbclient` | Optional | FTP-like client for enumerating, connecting to, and transferring files from SMB/CIFS shares. |
+| `ldap-utils` | Optional | Active Directory & LDAP query utilities (`ldapsearch`, etc.) for directory enumeration. |
+
+### 3. Security Auditing, Integrity & Hardening
+
+| Tool / Package | Type | Description |
+| :--- | :---: | :--- |
+| `acl` | Optional | Provides `getfacl`/`setfacl` so `--audit` can evaluate POSIX Access Control Lists on parent directories. |
+| `libcap2-bin` | Optional | Provides `getcap` to inspect Linux file capabilities on executables during `--audit`. |
+| `debsums` | Optional | Verifies MD5 checksums of installed Debian/APT package files against their original vendor manifests (`--audit-packages`). |
+| `debsecan` *(Debian only)* | Optional | Matches installed Debian packages against the Debian Security Tracker CVE feed during `--audit-packages`. |
+
+### 4. Search, Navigation & Productivity Utilities
+
+| Tool / Package | Type | Description |
+| :--- | :---: | :--- |
+| `fzf` | Optional | Interactive fuzzy finder integrated with Zsh key-bindings and tab completion (`Ctrl+R` history search, `Ctrl+T` files). |
+| `zoxide` | Optional | Smart `cd` replacement (`z`) that learns your most frequently used directories for instant navigation. |
+| `ripgrep` (`rg`) | Optional | Ultra-fast recursive regex search tool that respects `.gitignore` rules. |
+| `jq` | Optional | Lightweight CLI JSON processor for slicing, filtering, and formatting API responses and scan outputs. |
+| `bat` | Optional | Modern `cat` clone with syntax highlighting, line numbers, and Git integration (`bcat` alias). |
+| `file` | Optional | Identifies true file types using magic-byte signatures rather than file extensions. |
+| `binutils` | Optional | Binary inspection utilities (`strings`, `objdump`, `readelf`, `nm`) useful for triage and reverse engineering. |
+| `xxd` | Optional | Creates hex dumps of binary files and can reverse hex dumps back into binary form. |
+
+### 5. Development, Debugging & Linting Toolchain
+
+| Tool / Package | Type | Description |
+| :--- | :---: | :--- |
+| `python3` / `python3-venv` | Core | Python 3 runtime and virtual environment support (also initializes `~/Projects/Python/.venv`). |
+| `python3-pip` / `pipx` | Optional | Package management and isolated CLI app runner that complies with PEP 668. |
+| `gcc` / `g++` / `make` / `build-essential` | Optional | GNU C/C++ compilers and build toolchain for compiling exploits, PoCs, and native tools. |
+| `gdb` | Optional | GNU Debugger for dynamic analysis, crash investigation, and binary debugging. |
+| `nodejs` / `npm` | Optional | JavaScript runtime and package manager *(automatically skipped if `node` is already installed to avoid conflicts)*. |
+| `golang-go` | Optional | Go compiler and toolchain for building modern security and cloud-native utilities. |
+| `shellcheck` | Optional | Static analysis linter for Bash/sh scripts to catch bugs and quoting issues early. |
+| `shfmt` | Optional | Shell script formatter for maintaining clean, consistent indentation and style. |
+
+### 6. Python CLI Tools (`pipx` / PEP 668 Safe)
+
+Installed inside isolated `pipx` virtual environments so the OS Python remains completely untouched:
+
+| Tool | Pinned Version | Description |
+| :--- | :---: | :--- |
+| `ruff` | `0.17.8` | Extremely fast Python linter and code formatter written in Rust. |
+| `pytest` | `9.2.0` | Standard Python testing framework for writing and running unit/integration tests. |
+
+---
+
 ## 🛡 Security Audit & Hardening Engine
 
 ### 1. Local Configuration Audit (`--audit`)
@@ -190,19 +304,19 @@ A strictly **read-only** audit that classifies findings into `[PASS]`, `[REVIEW]
 6. **SUID/SGID & Linux Capabilities**: Scans standard executable directories (`/usr/bin`, `/usr/sbin`, `/bin`, `/sbin`, `/usr/local/bin`, `/usr/local/sbin`) for risky SUID/SGID files and enumerates file capabilities via `getcap`.
 7. **Scheduled Tasks & Startup Paths**: Audits `/etc/cron.*`, `/var/spool/cron`, systemd unit directories, `/etc/profile.d`, `/etc/pam.d`, and `/etc/ld.so.conf.d` (correctly recognizing Debian-family per-user crontabs owned by `<user>:crontab` with mode `0600`).
 
-### 2. Allowlisted Remediation (`--fix-permissions`)
+### 2. Package Security Audit (`--audit-packages`)
+
+* Counts installed `dpkg` packages and upgradable APT packages.
+* Runs `debsums -c` (when installed) to flag altered package files.
+* Runs `debsecan --format detail` on Debian hosts to surface Debian Security Tracker CVE advisories.
+* Audits `/etc/apt/sources.list` and `/etc/apt/sources.list.d/*` for plaintext `http://` repositories (automatically redacting embedded credentials if present).
+* Reports summary counts of SUID/SGID binaries and capability-enabled files.
+
+### 3. Allowlisted Permission Remediation (`--fix-permissions`)
 
 * **Preview First**: Shows every proposed `owner:group mode` change and skips unsafe paths (symlinks or non-regular files).
 * **Tighten-Only Bitmask**: Computes `target = current & baseline` so it can **never** grant new permission bits.
 * **TOCTOU Check & Validation**: Re-verifies file type immediately before running `sudo chown`/`chmod`, creates `0600` backups for `~/.zshrc` and `~/.p10k.zsh`, and validates sudo policy with `visudo -c`.
-
----
-
-## 📦 Installed Packages
-
-* **Core (Required)**: `zsh`, `git`, `curl`, `ca-certificates`, `python3`, `python3-venv`, `passwd`, `tmux`, `nmap`, `netcat-openbsd`/`netcat-traditional`, `tcpdump`, `dnsutils`/`bind9-dnsutils`, `whois`, `traceroute`, `iproute2`, `iputils-ping`, `openssl`, `btop` *(fallback: `htop`)*.
-* **Optional (Best-Effort)**: `wget`, `fzf`, `zoxide`, `ripgrep`, `jq`, `file`, `binutils`, `xxd`, `python3-pip`, `pipx`, `gcc`, `g++`, `make`, `build-essential`, `gdb`, `nodejs`/`npm` *(skipped if `node` is already installed)*, `golang-go`, `shellcheck`, `shfmt`, `tree`, `unzip`, `zip`, `less`, `man-db`, `arp-scan`, `smbclient`, `ldap-utils`, `acl`, `libcap2-bin`, `debsums`, `debsecan` *(Debian only)*, `bat`.
-* **Python CLI Tools (`pipx`)**: Pinned `ruff==0.17.8` and `pytest==9.2.0`.
 
 ---
 
