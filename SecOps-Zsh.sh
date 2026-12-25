@@ -1171,40 +1171,69 @@ cat > "$P10K_TMP" <<'P10K_CONFIG'
 typeset -g POWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD=true
 typeset -g POWERLEVEL9K_MODE=nerdfont-complete
 typeset -g POWERLEVEL9K_PROMPT_ADD_NEWLINE=false
-typeset -g POWERLEVEL9K_LEFT_PROMPT_ELEMENTS=(os_icon context dir vcs newline prompt_char)
+# Custom Powerlevel10k segment: VPN IP (tun0 / tap0 / wg0 / ppp0)
+prompt_vpn_ip() {
+  local iface ip
+  for iface in tun0 tap0 wg0 ppp0; do
+    ip="$(ip -4 addr show dev "$iface" 2>/dev/null | awk '/inet / {print $2; exit}' | cut -d/ -f1)"
+    if [[ -n "$ip" ]]; then
+      p10k segment -f 45 -b none -t " ${ip}"
+      return
+    fi
+  done
+}
+
+# Custom Powerlevel10k segment: active target set via settarget
+prompt_target() {
+  if [[ -n "${TARGET:-}" ]]; then
+    p10k segment -f 203 -b none -t "什 ${TARGET}"
+  fi
+}
+
+typeset -g POWERLEVEL9K_LEFT_PROMPT_ELEMENTS=(os_icon context vpn_ip target dir vcs newline prompt_char)
 typeset -g POWERLEVEL9K_RIGHT_PROMPT_ELEMENTS=(status command_execution_time time)
 
 typeset -g POWERLEVEL9K_LEFT_SEGMENT_SEPARATOR=''
 typeset -g POWERLEVEL9K_RIGHT_SEGMENT_SEPARATOR=''
-typeset -g POWERLEVEL9K_LEFT_SUBSEGMENT_SEPARATOR='  '
-typeset -g POWERLEVEL9K_RIGHT_SUBSEGMENT_SEPARATOR='  '
+typeset -g POWERLEVEL9K_LEFT_SUBSEGMENT_SEPARATOR=''
+typeset -g POWERLEVEL9K_RIGHT_SUBSEGMENT_SEPARATOR=''
+typeset -g POWERLEVEL9K_ICON_PADDING=none
+typeset -g POWERLEVEL9K_WHITESPACE_BETWEEN_LEFT_SEGMENTS=' '
+typeset -g POWERLEVEL9K_WHITESPACE_BETWEEN_RIGHT_SEGMENTS=' '
+typeset -g POWERLEVEL9K_LEFT_SEGMENT_END_SEPARATOR=''
+typeset -g POWERLEVEL9K_RIGHT_SEGMENT_START_SEPARATOR=''
+typeset -g POWERLEVEL9K_LEFT_PROMPT_FIRST_SEGMENT_START_SYMBOL=''
+typeset -g POWERLEVEL9K_LEFT_PROMPT_LAST_SEGMENT_END_SYMBOL=''
 typeset -g POWERLEVEL9K_MULTILINE_FIRST_PROMPT_PREFIX='%F{cyan}╭─%f '
 typeset -g POWERLEVEL9K_MULTILINE_LAST_PROMPT_PREFIX='%F{green}╰─%f '
 typeset -g POWERLEVEL9K_MULTILINE_FIRST_PROMPT_SUFFIX=''
 typeset -g POWERLEVEL9K_MULTILINE_LAST_PROMPT_SUFFIX=''
 
 # Muted, readable palette (256-color terminal palette).
+typeset -g POWERLEVEL9K_BACKGROUND=
 typeset -g POWERLEVEL9K_OS_ICON_FOREGROUND=78
-typeset -g POWERLEVEL9K_OS_ICON_BACKGROUND=-1
+typeset -g POWERLEVEL9K_OS_ICON_BACKGROUND=none
 typeset -g POWERLEVEL9K_CONTEXT_TEMPLATE='%n@%m'
 # User@host: vivid violet text, bold, with no background block.
 typeset -g POWERLEVEL9K_CONTEXT_DEFAULT_FOREGROUND=213
-typeset -g POWERLEVEL9K_CONTEXT_DEFAULT_BACKGROUND=-1
+typeset -g POWERLEVEL9K_CONTEXT_DEFAULT_BACKGROUND=none
 typeset -g POWERLEVEL9K_CONTEXT_DEFAULT_BOLD=true
 # Root: strong red text, bold, with no background block.
 typeset -g POWERLEVEL9K_CONTEXT_ROOT_FOREGROUND=203
-typeset -g POWERLEVEL9K_CONTEXT_ROOT_BACKGROUND=-1
+typeset -g POWERLEVEL9K_CONTEXT_ROOT_BACKGROUND=none
 typeset -g POWERLEVEL9K_CONTEXT_ROOT_BOLD=true
 typeset -g POWERLEVEL9K_DIR_FOREGROUND=75
-typeset -g POWERLEVEL9K_DIR_BACKGROUND=-1
+typeset -g POWERLEVEL9K_DIR_BACKGROUND=none
 typeset -g POWERLEVEL9K_DIR_SHORTEN_LENGTH=3
 typeset -g POWERLEVEL9K_DIR_ANCHOR_BOLD=true
 typeset -g POWERLEVEL9K_VCS_FOREGROUND=221
-typeset -g POWERLEVEL9K_VCS_BACKGROUND=-1
+typeset -g POWERLEVEL9K_VCS_BACKGROUND=none
 typeset -g POWERLEVEL9K_PROMPT_CHAR_OK_CONTENT='❯'
 typeset -g POWERLEVEL9K_PROMPT_CHAR_ERROR_CONTENT='❯'
 typeset -g POWERLEVEL9K_PROMPT_CHAR_OK_FOREGROUND=78
 typeset -g POWERLEVEL9K_PROMPT_CHAR_ERROR_FOREGROUND=203
+typeset -g POWERLEVEL9K_PROMPT_CHAR_OK_BACKGROUND=none
+typeset -g POWERLEVEL9K_PROMPT_CHAR_ERROR_BACKGROUND=none
 typeset -g POWERLEVEL9K_STATUS_OK_FOREGROUND=78
 typeset -g POWERLEVEL9K_STATUS_ERROR_FOREGROUND=203
 typeset -g POWERLEVEL9K_COMMAND_EXECUTION_TIME_THRESHOLD=2
@@ -1295,6 +1324,12 @@ lab-start() {
     "$LAB_TARGET" "$LAB_STARTED" "$LAB_SESSION_DIR" > "$HOME/.secops-lab-last"
   printf '[LAB] Target: %s\n[LAB] Started: %s\n[LAB] Workspace: %s\n' \
     "$LAB_TARGET" "$LAB_STARTED" "$LAB_SESSION_DIR"
+  if [[ -n "${TMUX:-}" ]] && (( $+commands[tmux] )); then
+    local tmux_log="$session_dir/logs/tmux-$(date +%Y%m%d-%H%M%S).log"
+    tmux pipe-pane -o "cat >> '$tmux_log'"
+    export LAB_TMUX_LOG="$tmux_log"
+    printf '[LAB] tmux pane logging: %s\n' "$tmux_log"
+  fi
 }
 
 lab-note() {
@@ -1341,12 +1376,68 @@ lab-status() {
 }
 
 lab-end() {
+  if [[ -n "${LAB_TMUX_LOG:-}" && -n "${TMUX:-}" ]] && (( $+commands[tmux] )); then
+    tmux pipe-pane
+    printf '[LAB] tmux pane logging stopped: %s\n' "$LAB_TMUX_LOG"
+    unset LAB_TMUX_LOG
+  fi
   [[ -n "${LAB_OLD_UMASK:-}" ]] && umask "$LAB_OLD_UMASK"
   unset LAB_OLD_UMASK
   unset LAB_TARGET LAB_STARTED LAB_SESSION_DIR
   typeset -g POWERLEVEL9K_CONTEXT_TEMPLATE='%n@%m'
   (( $+functions[p10k] )) && p10k reload
   printf 'Lab session closed.\n'
+}
+
+
+# Pentester workflow helpers
+vpnip() {
+  local iface ip
+  for iface in tun0 tap0 wg0 ppp0; do
+    ip="$(ip -4 addr show dev "$iface" 2>/dev/null | awk '/inet / {print $2; exit}' | cut -d/ -f1)"
+    if [[ -n "$ip" ]]; then
+      printf '%s\n' "$ip"
+      return 0
+    fi
+  done
+  hostname -I 2>/dev/null | awk '{print $1}'
+}
+
+settarget() {
+  if [[ -z "${1:-}" ]]; then
+    printf 'Usage: settarget <ip-or-host>\n'
+    return 2
+  fi
+  export TARGET="$1"
+  (( $+functions[p10k] )) && p10k reload
+  printf '[TARGET] %s\n' "$TARGET"
+}
+
+cleartarget() {
+  unset TARGET
+  (( $+functions[p10k] )) && p10k reload
+  printf '[TARGET] cleared\n'
+}
+
+serve() {
+  local port="${1:-8000}"
+  local ip
+  ip="$(vpnip)"
+  [[ -n "$ip" ]] || ip="YOUR_IP"
+  printf '\n[SERVE] Directory: %s\n' "$PWD"
+  printf '[SERVE] Linux wget : wget http://%s:%s/FILE -O /tmp/FILE\n' "$ip" "$port"
+  printf '[SERVE] Linux curl : curl -s http://%s:%s/FILE -o /tmp/FILE\n' "$ip" "$port"
+  printf '[SERVE] Win cert   : certutil -urlcache -split -f http://%s:%s/FILE FILE\n\n' "$ip" "$port"
+  python3 -m http.server "$port"
+}
+
+ports() {
+  local file="${1:-}"
+  if [[ -z "$file" || ! -f "$file" ]]; then
+    printf 'Usage: ports <nmap-output.gnmap>\n'
+    return 2
+  fi
+  grep -oE '[0-9]+/open' "$file" | cut -d/ -f1 | sort -nu | paste -sd, -
 }
 
 alias labcd='cd "${LAB_SESSION_DIR:-$HOME/Projects/Pentest-Tools}"'
@@ -1515,7 +1606,7 @@ settings.update({
     "term:localshellpath": zsh_path,
     "term:theme": "secops-zsh",
     "term:transparency": 0.45,
-    "term:fontsize": 14,
+    "term:fontsize": 16,
     "term:cursor": "bar",
     "term:cursorblink": True,
 })
@@ -1556,7 +1647,7 @@ PY_WAVE
   wsh setconfig "term:localshellpath=$ZSH_BIN"
   wsh setconfig "term:theme=secops-zsh"
   wsh setconfig "term:transparency=0.45"
-  wsh setconfig "term:fontsize=14"
+  wsh setconfig "term:fontsize=16"
   wsh setconfig "term:cursor=bar"
   wsh setconfig "term:cursorblink=true"
   log "Wave global terminal defaults saved. Existing block-level overrides may take precedence."
