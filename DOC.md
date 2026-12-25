@@ -43,8 +43,9 @@ bash SecOps-Zsh.sh
 ```
 
 The install can take several minutes because it refreshes APT metadata, installs shell and
-productivity packages, obtains pinned upstream shell components, writes private shell configs,
-and changes the login shell after confirmation through sudo.
+productivity packages, obtains separate pinned upstream shell components for both the regular
+account and root, writes private shell configs for both accounts, and changes both login shells
+through sudo.
 
 Review the source before execution. The script creates backups before replacing managed files,
 uses private temporary files, validates Zsh syntax, and refuses symlinks at managed paths.
@@ -99,6 +100,39 @@ The command:
 6. reapplies the reviewed pinned versions of already-installed pipx `ruff` and `pytest` applications.
 
 Oh My Zsh, Powerlevel10k, Zsh plugins, Ruff, and Pytest stay at reviewed commit/version pins. They are not silently replaced with mutable latest versions. Use a reviewed new SecOps-Zsh release to advance those pins deliberately.
+
+### Root shell setup and red prompt
+
+The regular installer sets up root Zsh automatically after the regular user's configuration is
+validated. Root receives its own root-owned pinned Oh My Zsh, Powerlevel10k, and plugin checkouts;
+it never sources code from the regular user's writable home. Root's `.zshrc` and `.p10k.zsh` are
+backed up, validated, and installed with private permissions before `chsh` switches root's login
+shell to Zsh. The user and root prompt layouts match, while root identity is bold red. Root's login
+shell is switched before the regular user's; if the regular user's `chsh` fails, the installer
+attempts to restore root's previous shell and emits a manual recovery command if that rollback
+fails.
+
+The root login-shell switch can affect all interactive root login sessions. The installer prints
+the previous shell path to support rollback, for example:
+
+```bash
+sudo chsh -s /bin/bash root
+```
+
+Restore the root configuration backups printed during installation if you need to revert the
+prompt and shell setup. The installer does not grant root access or enable remote root login.
+
+If installation reports an existing Oh My Zsh checkout at an unapproved commit, it stops without
+replacing that checkout. Check it first:
+
+```bash
+git -C ~/.oh-my-zsh status --short
+git -C ~/.oh-my-zsh remote get-url origin
+```
+
+Only if the worktree is clean and `origin` is the official Oh My Zsh repository, move it to the
+exact approved commit printed by the error, then rerun the installer. Do not discard local
+modifications or use `git reset --hard`.
 
 ### Permission remediation
 

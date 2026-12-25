@@ -27,6 +27,7 @@ scanner, exploit tool, malware detector, or guarantee of host security.
 | Lab folders | Ready | Private target workspace with evidence, logs, scans, and notes |
 | Package audit | Implemented | Read-only APT upgrade, integrity, source, SUID/SGID, and capability signals |
 | Component update | Implemented | Interactive APT preview plus explicit approval and installed pipx upgrades |
+| Automatic root Zsh profile | Implemented in branch | Separate pinned root-owned framework/plugins, backed-up root configs, red root prompt, and automatic root login-shell switch |
 | Supply-chain control | Improved | Git checkouts use reviewed commits and clean-checkout verification |
 | Documentation | Ready | README copy/paste guide and detailed `DOC.md` |
 | License | Ready | MIT license is present |
@@ -68,11 +69,16 @@ change.
 
 - Bash syntax: `bash -n SecOps-Zsh.sh` passed.
 - Patch whitespace: `git diff --check` passed.
+- Installer help smoke test: `./SecOps-Zsh.sh --help` passed.
+- Login-shell transition safety: code now changes root first and attempts to restore root's prior
+  shell if switching the regular user fails. This failure path was reviewed in code but not
+  exercised against actual system accounts to avoid changing host login shells.
 - Secret-pattern scan: no obvious private key or API token patterns found.
 - Git and pipx pinning logic: implemented with clean-checkout verification.
 - Shell startup symlinks: audited and refused at managed locations.
 - Package audit command: implemented, help-visible, and completed end-to-end as unprivileged user `nobody`.
 - Package update command: implemented and help-visible.
+- Root `/root/.zshrc`, `/root/.p10k.zsh`, and root login-shell changes were not applied to the review container; the installer path has not been exercised end-to-end to avoid changing the host's root access configuration.
 - Root-only test environment: `--audit-packages` correctly refused execution as root before the end-to-end run.
 - Unprivileged package-audit smoke test: completed with 671 installed packages, 52 APT upgrades, 15 SUID/SGID files, and one capabilities-bearing file in the shared Ubuntu Noble environment. It emitted review findings for HTTP APT sources and completed the summary.
 - The final package-audit smoke test completed with `high-risk=0`, `review=3`, and no package changes. These counts describe the disposable/shared validation host only.

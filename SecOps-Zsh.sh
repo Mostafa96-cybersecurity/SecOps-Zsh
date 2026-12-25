@@ -10,6 +10,8 @@ STAMP="$(date +%Y%m%d-%H%M%S)-$$"
 TARGET_USER="$(id -un)"
 HOME_DIR="${HOME:?HOME is not set}"
 OMZ_DIR="$HOME_DIR/.oh-my-zsh"
+ROOT_HOME="/root"
+ROOT_OMZ_DIR="$ROOT_HOME/.oh-my-zsh"
 CUSTOM_DIR="$OMZ_DIR/custom"
 ZSHRC="$HOME_DIR/.zshrc"
 P10K="$HOME_DIR/.p10k.zsh"
@@ -1033,6 +1035,67 @@ clone_plugin https://github.com/romkatv/powerlevel10k.git "$CUSTOM_DIR/themes/po
 clone_plugin https://github.com/zsh-users/zsh-autosuggestions.git "$CUSTOM_DIR/plugins/zsh-autosuggestions" "$ZSH_AUTOSUGGESTIONS_COMMIT"
 clone_plugin https://github.com/zsh-users/zsh-syntax-highlighting.git "$CUSTOM_DIR/plugins/zsh-syntax-highlighting" "$ZSH_SYNTAX_HIGHLIGHTING_COMMIT"
 
+# Root receives independent, root-owned copies. Never source the regular
+# user's writable Oh My Zsh tree from a privileged shell.
+root_verify_git_checkout() {
+  local destination="$1" expected="$2" label="$3" actual untracked
+  sudo test -d "$destination/.git" || return 1
+  actual="$(sudo git -C "$destination" rev-parse HEAD 2>/dev/null || true)"
+  [[ "$actual" == "$expected" ]] || die "$label at $destination is at unapproved commit $actual; expected $expected."
+  sudo git -C "$destination" diff --quiet -- \
+    || die "$label at $destination has tracked modifications."
+  sudo git -C "$destination" diff --cached --quiet -- \
+    || die "$label at $destination has staged modifications."
+  untracked="$(sudo git -C "$destination" ls-files --others --exclude-standard)"
+  [[ -z "$untracked" ]] || die "$label at $destination has untracked files."
+}
+
+if sudo test -L "$ROOT_OMZ_DIR"; then
+  die "Refusing root Oh My Zsh symlink: $ROOT_OMZ_DIR"
+elif sudo test -f "$ROOT_OMZ_DIR/oh-my-zsh.sh"; then
+  root_verify_git_checkout "$ROOT_OMZ_DIR" "$OMZ_COMMIT" "Root Oh My Zsh"
+elif sudo test -e "$ROOT_OMZ_DIR"; then
+  die "$ROOT_OMZ_DIR exists but is not a verified Oh My Zsh checkout. It was preserved."
+else
+  log "Installing an isolated pinned Oh My Zsh copy for root..."
+  sudo git clone https://github.com/ohmyzsh/ohmyzsh.git "$ROOT_OMZ_DIR"
+  sudo git -C "$ROOT_OMZ_DIR" checkout --detach "$OMZ_COMMIT"
+  root_verify_git_checkout "$ROOT_OMZ_DIR" "$OMZ_COMMIT" "Root Oh My Zsh"
+fi
+
+for root_dir in "$ROOT_OMZ_DIR/custom" "$ROOT_OMZ_DIR/custom/themes" "$ROOT_OMZ_DIR/custom/plugins"; do
+  sudo test ! -L "$root_dir" || die "Refusing root Oh My Zsh symlink: $root_dir"
+done
+sudo install -d -o root -g root -m 0755 \
+  "$ROOT_OMZ_DIR/custom/themes" "$ROOT_OMZ_DIR/custom/plugins"
+
+clone_root_plugin() {
+  local repo="$1" destination="$2" expected="$3" actual untracked
+  if sudo test -L "$destination"; then
+    die "Refusing root plugin symlink: $destination"
+  elif sudo test -d "$destination/.git"; then
+    actual="$(sudo git -C "$destination" rev-parse HEAD 2>/dev/null || true)"
+    [[ "$actual" == "$expected" ]] || die "Root plugin ${destination##*/} is at unapproved commit $actual; expected $expected."
+    sudo git -C "$destination" diff --quiet -- \
+      || die "Root plugin ${destination##*/} has tracked modifications."
+    sudo git -C "$destination" diff --cached --quiet -- \
+      || die "Root plugin ${destination##*/} has staged modifications."
+    untracked="$(sudo git -C "$destination" ls-files --others --exclude-standard)"
+    [[ -z "$untracked" ]] || die "Root plugin ${destination##*/} has untracked files."
+  elif sudo test -e "$destination"; then
+    die "$destination exists but is not a verified Git checkout. It was preserved."
+  else
+    log "Installing isolated root plugin ${destination##*/}..."
+    sudo git clone "$repo" "$destination"
+    sudo git -C "$destination" checkout --detach "$expected"
+    root_verify_git_checkout "$destination" "$expected" "${destination##*/}"
+  fi
+}
+
+clone_root_plugin https://github.com/romkatv/powerlevel10k.git "$ROOT_OMZ_DIR/custom/themes/powerlevel10k" "$P10K_COMMIT"
+clone_root_plugin https://github.com/zsh-users/zsh-autosuggestions.git "$ROOT_OMZ_DIR/custom/plugins/zsh-autosuggestions" "$ZSH_AUTOSUGGESTIONS_COMMIT"
+clone_root_plugin https://github.com/zsh-users/zsh-syntax-highlighting.git "$ROOT_OMZ_DIR/custom/plugins/zsh-syntax-highlighting" "$ZSH_SYNTAX_HIGHLIGHTING_COMMIT"
+
 # Install Ruff and Pytest only through pipx. Never use sudo pip or modify
 # the distribution-managed Python environment (PEP 668 safe).
 export PATH="$HOME_DIR/.local/bin:$PATH"
@@ -1258,13 +1321,93 @@ mv -f -- "$P10K_TMP" "$P10K"
 mv -f -- "$ZSHRC_TMP" "$ZSHRC"
 ZSHRC_TMP=""; P10K_TMP=""
 
-# Register the actual discovered Zsh binary, then set it as the login shell.
+# Install the same managed Zsh setup into root's private home after safe
+# preflight and backups. Root's independent tree prevents sourcing user-writable code.
+sudo python3 - "$ZSHRC" "$P10K" "$STAMP" <<'PY_ROOT_CONFIG'
+import os
+import shutil
+import stat
+import tempfile
+from pathlib import Path
+
+sources = [Path(os.path.abspath(os.sys.argv[1])), Path(os.path.abspath(os.sys.argv[2]))]
+targets = [Path("/root/.zshrc"), Path("/root/.p10k.zsh")]
+stamp = os.sys.argv[3]
+pending = []
+
+for source, target in zip(sources, targets):
+    if source.is_symlink() or not source.is_file():
+        raise SystemExit(f"Refusing unsafe source configuration file: {source}")
+    if target.is_symlink():
+        raise SystemExit(f"Refusing to replace root configuration symlink: {target}")
+    if target.exists() and not target.is_file():
+        raise SystemExit(f"Refusing to replace non-regular root configuration path: {target}")
+    if target.exists() and target.stat().st_uid != 0:
+        raise SystemExit(f"Refusing root configuration not owned by root: {target}")
+    pending.append((target, source.read_bytes()))
+
+for target, data in pending:
+    if target.exists():
+        backup = target.with_name(target.name + f".backup-{stamp}")
+        shutil.copy2(target, backup)
+        os.chown(backup, 0, 0)
+        os.chmod(backup, 0o600)
+        print(f"Root configuration backup: {backup}")
+    fd, temp_name = tempfile.mkstemp(prefix=target.name + ".secops-", dir="/root")
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.fchown(stream.fileno(), 0, 0)
+            os.fchmod(stream.fileno(), 0o600)
+        os.replace(temp_name, target)
+    except Exception:
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+        raise
+    print(f"Installed root-owned private configuration: {target}")
+PY_ROOT_CONFIG
+
+"$ZSH_BIN" -n "$ZSHRC"
+"$ZSH_BIN" -n "$P10K"
+sudo "$ZSH_BIN" -n /root/.zshrc
+sudo "$ZSH_BIN" -n /root/.p10k.zsh
+
+# Register Zsh, then set it as the login shell for both accounts.
 if ! grep -Fxq "$ZSH_BIN" /etc/shells; then
   printf '%s\n' "$ZSH_BIN" | sudo tee -a /etc/shells >/dev/null
 fi
 CURRENT_SHELL="$(getent passwd "$TARGET_USER" | cut -d: -f7 || true)"
+ROOT_CURRENT_SHELL="$(getent passwd root | cut -d: -f7 || true)"
+if [[ -z "$ROOT_CURRENT_SHELL" ]]; then
+  die "Could not determine root's current login shell."
+fi
+
+ROOT_SHELL_CHANGED=0
+if [[ "$ROOT_CURRENT_SHELL" != "$ZSH_BIN" ]]; then
+  log "Changing root login shell from $ROOT_CURRENT_SHELL to $ZSH_BIN."
+  if sudo chsh -s "$ZSH_BIN" root; then
+    ROOT_SHELL_CHANGED=1
+  else
+    die "Could not change root's login shell. The regular user's login shell was not changed."
+  fi
+  log "If rollback is needed: sudo chsh -s '$ROOT_CURRENT_SHELL' root"
+fi
+
 if [[ "$CURRENT_SHELL" != "$ZSH_BIN" ]]; then
-  sudo chsh -s "$ZSH_BIN" "$TARGET_USER"
+  if ! sudo chsh -s "$ZSH_BIN" "$TARGET_USER"; then
+    if (( ROOT_SHELL_CHANGED )); then
+      if sudo chsh -s "$ROOT_CURRENT_SHELL" root; then
+        warn "Restored root's original login shell after the regular user's shell change failed."
+      else
+        warn "Could not roll back root's login shell automatically. Restore it with: sudo chsh -s '$ROOT_CURRENT_SHELL' root"
+      fi
+    fi
+    die "Could not change the regular user's login shell."
+  fi
 fi
 
 # Wave is optional and is only configured when both its helper and local
