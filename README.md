@@ -6,7 +6,7 @@
 
 [![Platform](https://img.shields.io/badge/Platform-Parrot%20%7C%20Kali%20%7C%20Debian%20%7C%20Ubuntu-2ea44f?style=flat-square)](#2-compatibility--requirements) [![Shell](https://img.shields.io/badge/Shell-Zsh%20%2B%20Powerlevel10k-89e051?style=flat-square)](#10-zsh-environment--lab-session-helpers-lab-) [![Security](https://img.shields.io/badge/Mode-Hardened%20%26%20Commit--Pinned-0969da?style=flat-square)](#5-built-in-security--hardening) [![Release](https://img.shields.io/badge/Release-v3-orange?style=flat-square)](#3-quick-installation)
 
-**Author:** `Mostafa Mohamed` \
+**Author:** `Mostafa Mohamed` 
 
 </div>
 
