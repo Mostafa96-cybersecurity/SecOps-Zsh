@@ -61,6 +61,9 @@ bash SecOps-Zsh.sh
 Close the terminal and open a new session after installation. If the terminal still opens Bash,
 set Zsh as that terminal application's local shell or run `chsh -s "$(command -v zsh)"`.
 
+The installer must be run as the account that will use Zsh. Do not start it with `sudo`.
+It asks for sudo authentication itself and refuses root.
+
 Clone the repository:
 
 ```bash
@@ -273,7 +276,9 @@ bash SecOps-Zsh.sh --audit
 bash SecOps-Zsh.sh --audit-packages
 ```
 
-This read-only report lists installed package count, available APT upgrades, package-file integrity differences when `debsums` is available, plaintext HTTP APT sources, SUID/SGID counts, and Linux capabilities. It is not a CVE database scan and does not claim that an upgradable or installed package is vulnerability-free.
+This read-only report lists installed package count, available APT upgrades, package-file integrity differences when `debsums` is available, plaintext HTTP APT sources, SUID/SGID counts, and Linux capabilities. On Debian, when `debsecan` is available, it also prints Debian Security Tracker advisory results for installed packages. It does not claim that a clean result proves packages are vulnerability-free.
+
+Interpret `REVIEW` as a signal to investigate, not proof of compromise. APT upgrades can include security fixes, but an installed package without an available upgrade is not thereby proven free of known or unknown vulnerabilities. Package-file checksums can reveal some changes but do not prove a system is uncompromised. CVE matching is only integrated for Debian via `debsecan`; Kali, Parrot, and Ubuntu require their own vendor advisory tooling and are not CVE-scanned by this command.
 
 ### Component updates
 
@@ -281,7 +286,7 @@ This read-only report lists installed package count, available APT upgrades, pac
 bash SecOps-Zsh.sh --update
 ```
 
-The update mode refreshes APT indexes, prints an upgrade simulation, asks for explicit approval, and then upgrades APT packages. It also upgrades already-installed `ruff` and `pytest` pipx applications. Oh My Zsh, Powerlevel10k, and Zsh plugins remain pinned and are not silently moved to mutable upstream heads. Future versions of SecOps-Zsh review and advance those pins explicitly.
+The update mode refreshes APT indexes, prints an upgrade simulation, asks for explicit approval, and then upgrades APT packages. It also reapplies the reviewed pinned versions of `ruff` and `pytest` if they are already installed. Oh My Zsh, Powerlevel10k, Zsh plugins, Ruff, and Pytest do not silently move to mutable upstream versions; future SecOps-Zsh releases review and advance those pins explicitly.
 
 A writable PATH directory is classified as high risk only when another account can plausibly traverse its parent path. Private parent directories such as a mode-`0700` home directory prevent other accounts from reaching the child directory. If named ACL entries make reachability uncertain, the audit reports a review item rather than claiming a confirmed exposure. Docker access is evaluated against the live standard socket, not group membership alone. Podman sockets are evaluated separately; a user-scoped rootless socket is not treated as root-daemon access.
 

@@ -30,11 +30,21 @@ read-only host auditing, and an explicit permission-remediation workflow.
 
 ## Installation
 
+Open a terminal as the regular account that will use the shell. Do not prefix the installer
+command with `sudo`; the installer requests sudo authentication only for the system operations
+that require it.
+
 ```bash
+sudo apt-get update
+sudo apt-get install -y sudo ca-certificates git python3 zsh
 git clone https://github.com/Mostafa96-cybersecurity/SecOps-Zsh.git
 cd SecOps-Zsh
 bash SecOps-Zsh.sh
 ```
+
+The install can take several minutes because it refreshes APT metadata, installs shell and
+productivity packages, obtains pinned upstream shell components, writes private shell configs,
+and changes the login shell after confirmation through sudo.
 
 Review the source before execution. The script creates backups before replacing managed files,
 uses private temporary files, validates Zsh syntax, and refuses symlinks at managed paths.
@@ -61,8 +71,17 @@ The package audit is read-only and requires no package changes. It reports:
 - altered package files if `debsums` is installed;
 - plaintext HTTP APT repository entries;
 - standard SUID/SGID and Linux-capability exposure counts.
+- Debian Security Tracker advisories through `debsecan` on Debian when the tool is available.
 
-The result is not a CVE report. `apt` and `debsums` signals do not prove absence or presence of every application vulnerability.
+Interpret `REVIEW` as a signal that needs an administrator to investigate. The result is not a
+CVE report. `apt` and `debsums` signals do not prove absence or presence of every application
+vulnerability, and a clean result does not guarantee that the host is uncompromised.
+
+On Debian, `debsecan` maps installed packages to Debian Security Tracker advisories when installed.
+The installer offers `debsecan` as an optional component on Debian. On Kali, Parrot, Ubuntu, and
+other derivatives, this command does not map installed versions to the distribution's CVE feed;
+use the distribution's security advisory tooling there. No scanner can prove that a machine is
+free from known or unknown vulnerabilities.
 
 ### Component update
 
@@ -77,9 +96,9 @@ The command:
 3. prints an exact simulation of proposed package upgrades;
 4. asks `[y/N]`;
 5. upgrades APT packages only after approval;
-6. upgrades already-installed pipx `ruff` and `pytest` applications.
+6. reapplies the reviewed pinned versions of already-installed pipx `ruff` and `pytest` applications.
 
-Oh My Zsh, Powerlevel10k, and Zsh plugins stay at reviewed commit pins. They are not silently replaced. Use a reviewed new SecOps-Zsh release to advance those pins deliberately.
+Oh My Zsh, Powerlevel10k, Zsh plugins, Ruff, and Pytest stay at reviewed commit/version pins. They are not silently replaced with mutable latest versions. Use a reviewed new SecOps-Zsh release to advance those pins deliberately.
 
 ### Permission remediation
 

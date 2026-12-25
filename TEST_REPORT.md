@@ -1,7 +1,7 @@
 # SecOps-Zsh Deep Readiness and Verification Report
 
-**Repository:** `Mostafa96-cybersecurity/SecOps-Zsh`  
-**Report date:** 2026-12-25  
+**Repository:** `Mostafa96-cybersecurity/SecOps-Zsh`
+**Report date:** 2026-12-25
 **Scope:** source review, command behavior, shell syntax, package-audit design, update design,
 documentation, and security-control review
 
@@ -71,9 +71,14 @@ change.
 - Secret-pattern scan: no obvious private key or API token patterns found.
 - Git and pipx pinning logic: implemented with clean-checkout verification.
 - Shell startup symlinks: audited and refused at managed locations.
-- Package audit command: implemented and help-visible.
+- Package audit command: implemented, help-visible, and completed end-to-end as unprivileged user `nobody`.
 - Package update command: implemented and help-visible.
-- Root-only test environment: `--audit-packages` correctly refused execution as root.
+- Root-only test environment: `--audit-packages` correctly refused execution as root before the end-to-end run.
+- Unprivileged package-audit smoke test: completed with 671 installed packages, 52 APT upgrades, 15 SUID/SGID files, and one capabilities-bearing file in the shared Ubuntu Noble environment. It emitted review findings for HTTP APT sources and completed the summary.
+- The final package-audit smoke test completed with `high-risk=0`, `review=3`, and no package changes. These counts describe the disposable/shared validation host only.
+- Package integrity verification was skipped because `debsums` is not installed in the test environment.
+- Debian CVE matching through `debsecan` was not exercised because the test host is Ubuntu 24.04; the feature is gated to Debian to avoid misusing Debian's tracker against Ubuntu/Kali/Parrot package versions.
+- ShellCheck was unavailable and therefore not run.
 
 ## Verification still required before a final release
 
@@ -93,6 +98,7 @@ The following cannot be claimed from source review alone:
 ## Remaining limitations
 
 - `--audit-packages` cannot replace a security vendor vulnerability feed.
+- CVE matching is available only on Debian when `debsecan` is installed; there is no equivalent native tracker integration for the other supported operating systems yet.
 - `--update` can upgrade packages beyond the original package set after explicit approval.
 - `apt-get upgrade --with-new-pkgs` can change package dependencies and should be reviewed in the simulation.
 - Clean Git checkouts are required; local modifications intentionally stop the installer.
@@ -101,7 +107,7 @@ The following cannot be claimed from source review alone:
 
 ## Release readiness decision
 
-**Code-level release decision: usable for lab and controlled administrator work.**  
+**Code-level release decision: usable for lab and controlled administrator work.**
 **Full public-production certification: not yet.**
 
 The tool can be published now only with the documented scope limits and only after the clean
