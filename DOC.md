@@ -48,6 +48,39 @@ bash SecOps-Zsh.sh --audit
 Audit mode is read-only. It reports account, sudo, startup-file, container socket, PATH,
 capability, startup, and protected-file configuration risks.
 
+### Installed-package audit
+
+```bash
+bash SecOps-Zsh.sh --audit-packages
+```
+
+The package audit is read-only and requires no package changes. It reports:
+
+- installed package count;
+- packages with APT upgrades available;
+- altered package files if `debsums` is installed;
+- plaintext HTTP APT repository entries;
+- standard SUID/SGID and Linux-capability exposure counts.
+
+The result is not a CVE report. `apt` and `debsums` signals do not prove absence or presence of every application vulnerability.
+
+### Component update
+
+```bash
+bash SecOps-Zsh.sh --update
+```
+
+The command:
+
+1. requires a normal account and asks for `sudo`;
+2. refreshes APT indexes;
+3. prints an exact simulation of proposed package upgrades;
+4. asks `[y/N]`;
+5. upgrades APT packages only after approval;
+6. upgrades already-installed pipx `ruff` and `pytest` applications.
+
+Oh My Zsh, Powerlevel10k, and Zsh plugins stay at reviewed commit pins. They are not silently replaced. Use a reviewed new SecOps-Zsh release to advance those pins deliberately.
+
 ### Permission remediation
 
 ```bash
