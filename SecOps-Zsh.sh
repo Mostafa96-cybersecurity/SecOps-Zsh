@@ -16,6 +16,13 @@ P10K="$HOME_DIR/.p10k.zsh"
 WAVE_DIR="$HOME_DIR/.config/waveterm"
 PROJECTS_DIR="$HOME_DIR/Projects"
 
+# Reviewed immutable upstream revisions. Update these explicitly after
+# inspecting and approving an upstream release.
+OMZ_COMMIT="85eb471f60886ff4344dc7ede65b247640ccb287"
+P10K_COMMIT="00919c410b0b831044202028b0d77caa1a3a2f5a"
+ZSH_AUTOSUGGESTIONS_COMMIT="85919cd1ffa7d2d5412f6d3fe437ebdbeeec4fc5"
+ZSH_SYNTAX_HIGHLIGHTING_COMMIT="0c549153c86faeac6078497c9c34a4abb11da001"
+
 log()  { printf '[%s] %s\n' "$APP" "$*"; }
 warn() { printf '[%s] WARNING: %s\n' "$APP" "$*" >&2; }
 die()  { printf '[%s] ERROR: %s\n' "$APP" "$*" >&2; exit 1; }
@@ -299,7 +306,11 @@ audit_main() {
   # group-writable file under a private 0700 home is not a demonstrated
   # cross-account exploit, so report REVIEW rather than HIGH RISK.
   for f in "$audit_home/.zshrc" "$audit_home/.p10k.zsh"; do
-    [[ -e "$f" ]] || continue
+    [[ -e "$f" || -L "$f" ]] || continue
+    if [[ -L "$f" ]]; then
+      audit_issue "Managed Zsh startup file is a symlink: $f." "Replace the symlink with a trusted regular file owned by the intended account, restore it from a trusted backup, and rerun the audit."
+      continue
+    fi
     owner="$(audit_owner "$f" || printf unknown)"
     mode="$(audit_mode "$f" || printf unknown)"
     if [[ "$owner" != "$(id -un)" ]]; then
@@ -310,7 +321,11 @@ audit_main() {
   done
 
   for f in "$audit_home/.zshenv" "$audit_home/.zprofile" "$audit_home/.bashrc" "$audit_home/.profile"; do
-    [[ -e "$f" ]] || continue
+    [[ -e "$f" || -L "$f" ]] || continue
+    if [[ -L "$f" ]]; then
+      audit_issue "Shell startup file is a symlink: $f." "Inspect the target and replace it with a trusted regular file owned by the intended account."
+      continue
+    fi
     owner="$(audit_owner "$f" || printf unknown)"
     mode="$(audit_mode "$f" || printf unknown)"
     if [[ "$owner" != "$(id -un)" ]]; then
@@ -793,8 +808,22 @@ ZSH_BIN="$(command -v zsh || true)"
 ZSH_BIN="$(readlink -f "$ZSH_BIN")"
 
 # Oh My Zsh: never delete or replace an unknown pre-existing directory.
+verify_git_checkout() {
+  local destination="$1" expected="$2" label="$3" actual
+  [[ -d "$destination/.git" ]] || return 1
+  actual="$(git -C "$destination" rev-parse HEAD 2>/dev/null || true)"
+  [[ "$actual" == "$expected" ]] || die "$label at $destination is at unapproved commit $actual; expected $expected. It was preserved unchanged."
+  git -C "$destination" diff --quiet -- \
+    || die "$label at $destination has tracked modifications. It was preserved unchanged."
+  git -C "$destination" diff --cached --quiet -- \
+    || die "$label at $destination has staged modifications. It was preserved unchanged."
+  [[ -z "$(git -C "$destination" ls-files --others --exclude-standard)" ]] \
+    || die "$label at $destination has untracked files. It was preserved unchanged."
+}
+
 if [[ -f "$OMZ_DIR/oh-my-zsh.sh" ]]; then
-  log "Oh My Zsh already exists; keeping it."
+  verify_git_checkout "$OMZ_DIR" "$OMZ_COMMIT" "Oh My Zsh"
+  log "Oh My Zsh exists at the approved revision."
 elif [[ -e "$OMZ_DIR" ]]; then
   if [[ -d "$OMZ_DIR" && -z "$(find "$OMZ_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
     rmdir "$OMZ_DIR"
@@ -804,25 +833,38 @@ elif [[ -e "$OMZ_DIR" ]]; then
 fi
 if [[ ! -f "$OMZ_DIR/oh-my-zsh.sh" ]]; then
   log "Installing Oh My Zsh..."
-  git clone --depth=1 https://github.com/ohmyzsh/ohmyzsh.git "$OMZ_DIR"
+  git clone https://github.com/ohmyzsh/ohmyzsh.git "$OMZ_DIR"
+  git -C "$OMZ_DIR" checkout --detach "$OMZ_COMMIT"
+  verify_git_checkout "$OMZ_DIR" "$OMZ_COMMIT" "Oh My Zsh"
 fi
 
 mkdir -p "$CUSTOM_DIR/themes" "$CUSTOM_DIR/plugins" "$HOME_DIR/.local/bin"
 
 clone_plugin() {
   local repo="$1" destination="$2"
+  local expected="$3" actual
   if [[ -d "$destination/.git" ]]; then
-    log "Keeping existing Git checkout: ${destination##*/}"
+    actual="$(git -C "$destination" rev-parse HEAD 2>/dev/null || true)"
+    [[ "$actual" == "$expected" ]] || die "Existing Git checkout ${destination##*/} is at unapproved commit $actual; expected $expected."
+    git -C "$destination" diff --quiet -- \
+      || die "Existing Git checkout ${destination##*/} has tracked modifications."
+    git -C "$destination" diff --cached --quiet -- \
+      || die "Existing Git checkout ${destination##*/} has staged modifications."
+    [[ -z "$(git -C "$destination" ls-files --others --exclude-standard)" ]] \
+      || die "Existing Git checkout ${destination##*/} has untracked files."
+    log "Keeping approved existing Git checkout: ${destination##*/}"
   elif [[ -e "$destination" ]]; then
     die "$destination already exists and is not a Git checkout. It was preserved."
   else
     log "Cloning ${destination##*/}..."
-    git clone --depth=1 "$repo" "$destination"
+    git clone "$repo" "$destination"
+    git -C "$destination" checkout --detach "$expected"
+    verify_git_checkout "$destination" "$expected" "${destination##*/}"
   fi
 }
-clone_plugin https://github.com/romkatv/powerlevel10k.git "$CUSTOM_DIR/themes/powerlevel10k"
-clone_plugin https://github.com/zsh-users/zsh-autosuggestions.git "$CUSTOM_DIR/plugins/zsh-autosuggestions"
-clone_plugin https://github.com/zsh-users/zsh-syntax-highlighting.git "$CUSTOM_DIR/plugins/zsh-syntax-highlighting"
+clone_plugin https://github.com/romkatv/powerlevel10k.git "$CUSTOM_DIR/themes/powerlevel10k" "$P10K_COMMIT"
+clone_plugin https://github.com/zsh-users/zsh-autosuggestions.git "$CUSTOM_DIR/plugins/zsh-autosuggestions" "$ZSH_AUTOSUGGESTIONS_COMMIT"
+clone_plugin https://github.com/zsh-users/zsh-syntax-highlighting.git "$CUSTOM_DIR/plugins/zsh-syntax-highlighting" "$ZSH_SYNTAX_HIGHLIGHTING_COMMIT"
 
 # Install Ruff and Pytest only through pipx. Never use sudo pip or modify
 # the distribution-managed Python environment (PEP 668 safe).
@@ -832,15 +874,16 @@ if command -v pipx >/dev/null 2>&1; then
   pipx ensurepath >/dev/null 2>&1 || true
   install_or_upgrade_pipx_app() {
     local app="$1"
+    local version="$2"
     if pipx list --json 2>/dev/null | python3 -c \
       'import json,sys; data=json.load(sys.stdin); sys.exit(0 if sys.argv[1] in data.get("venvs", {}) else 1)' "$app"; then
-      pipx upgrade "$app" || warn "Could not upgrade $app; existing pipx installation was retained."
+      pipx install --force "$app==$version" || warn "Could not pin $app to $version; existing pipx installation was retained."
     else
-      pipx install "$app" || warn "Could not install $app through pipx."
+      pipx install "$app==$version" || warn "Could not install $app==$version through pipx."
     fi
   }
-  install_or_upgrade_pipx_app ruff
-  install_or_upgrade_pipx_app pytest
+  install_or_upgrade_pipx_app ruff "0.17.8"
+  install_or_upgrade_pipx_app pytest "9.2.0"
   PYTHON_CLI_STATUS="pipx-managed (Ruff and Pytest attempted)"
 else
   warn "pipx is unavailable. Ruff and Pytest were skipped; system Python was left untouched."
@@ -873,7 +916,7 @@ typeset -g POWERLEVEL9K_MULTILINE_LAST_PROMPT_SUFFIX=''
 typeset -g POWERLEVEL9K_OS_ICON_FOREGROUND=78
 typeset -g POWERLEVEL9K_OS_ICON_BACKGROUND=-1
 typeset -g POWERLEVEL9K_CONTEXT_TEMPLATE='%n@%m'
-# Username@host: vivid violet text, bold, with no background block.
+# User@host: vivid violet text, bold, with no background block.
 typeset -g POWERLEVEL9K_CONTEXT_DEFAULT_FOREGROUND=213
 typeset -g POWERLEVEL9K_CONTEXT_DEFAULT_BACKGROUND=-1
 typeset -g POWERLEVEL9K_CONTEXT_DEFAULT_BOLD=true
@@ -950,6 +993,93 @@ alias l='ls -CF --color=auto'
 alias tree='tree -C'
 export LESS='-R'
 export MANPAGER='less -R'
+
+# Lab session helpers: keep evidence and commands separated by target.
+lab-start() {
+  if [[ -z "${1:-}" ]]; then
+    printf 'Usage: lab-start <target-name>\n'
+    return 2
+  fi
+  if [[ "$1" =~ '[^[:alnum:]._-]' || "$1" == "." || "$1" == ".." ]]; then
+    printf 'Target names may contain only letters, digits, dots, underscores and hyphens.\n'
+    return 2
+  fi
+  local target="$1"
+  local session_dir="$HOME/Projects/Pentest-Tools/sessions/$target"
+  local started="$(date '+%Y-%m-%d %H:%M:%S')"
+  export LAB_OLD_UMASK="$(umask)"
+  umask 077
+  mkdir -p "$session_dir"/{evidence,logs,scans,notes} || return 1
+  chmod 700 "$session_dir" "$session_dir"/{evidence,logs,scans,notes} 2>/dev/null || return 1
+  cd "$session_dir" || return 1
+  export LAB_TARGET="$target"
+  export LAB_STARTED="$started"
+  export LAB_SESSION_DIR="$session_dir"
+  typeset -g POWERLEVEL9K_CONTEXT_TEMPLATE="[LAB:$LAB_TARGET] %n@%m"
+  printf 'LAB_TARGET=%q\nLAB_STARTED=%q\nLAB_SESSION_DIR=%q\n' \
+    "$LAB_TARGET" "$LAB_STARTED" "$LAB_SESSION_DIR" > "$HOME/.secops-lab-last"
+  printf '[LAB] Target: %s\n[LAB] Started: %s\n[LAB] Workspace: %s\n' \
+    "$LAB_TARGET" "$LAB_STARTED" "$LAB_SESSION_DIR"
+}
+
+lab-note() {
+  [[ -n "${LAB_SESSION_DIR:-}" ]] || { printf 'Start a lab with: lab-start <target-name>\n'; return 2; }
+  local stamp="$(date +%Y%m%d-%H%M%S)"
+  local note="$LAB_SESSION_DIR/notes/notes-${stamp}.txt"
+  local -a editor_cmd
+  local sequence=1
+  while ! (setopt noclobber; : > "$note") 2>/dev/null; do
+    note="$LAB_SESSION_DIR/notes/notes-${stamp}-$(printf '%02d' "$sequence").txt"
+    (( sequence++ ))
+  done
+  chmod 600 "$note"
+  printf '=== %s | %s ===\nTarget: %s\n\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$LAB_TARGET" "$LAB_TARGET" >| "$note"
+  editor_cmd=(${=EDITOR:-nano})
+  "$editor_cmd[@]" "$note"
+  printf '%s\n' "$note"
+}
+
+lab-log() {
+  [[ -n "${LAB_SESSION_DIR:-}" ]] || { printf 'Start a lab with: lab-start <target-name>\n'; return 2; }
+  local stamp="$(date +%Y%m%d-%H%M%S)"
+  local log="$LAB_SESSION_DIR/logs/commands-${stamp}.txt"
+  local sequence=1
+  while ! (setopt noclobber; : > "$log") 2>/dev/null; do
+    log="$LAB_SESSION_DIR/logs/commands-${stamp}-$(printf '%02d' "$sequence").txt"
+    (( sequence++ ))
+  done
+  fc -ln -1000 | grep -v '^lab-' > "$log"
+  chmod 600 "$log"
+  printf 'Saved command history: %s\n' "$log"
+}
+
+lab-status() {
+  if [[ -n "${LAB_TARGET:-}" ]]; then
+    printf 'LAB TARGET: %s\nLAB STARTED: %s\nLAB WORKSPACE: %s\n' \
+      "$LAB_TARGET" "$LAB_STARTED" "$LAB_SESSION_DIR"
+  else
+    printf 'No active lab session.\n'
+  fi
+  printf 'ACCOUNT: %s (%s)\n' "$USER" "$([[ $EUID -eq 0 ]] && printf root || printf user)"
+  printf 'TIME: %s\n' "$(date '+%d-%m-%Y %H:%M:%S')"
+}
+
+lab-end() {
+  [[ -n "${LAB_OLD_UMASK:-}" ]] && umask "$LAB_OLD_UMASK"
+  unset LAB_OLD_UMASK
+  unset LAB_TARGET LAB_STARTED LAB_SESSION_DIR
+  typeset -g POWERLEVEL9K_CONTEXT_TEMPLATE='%n@%m'
+  printf 'Lab session closed.\n'
+}
+
+alias labcd='cd "${LAB_SESSION_DIR:-$HOME/Projects/Pentest-Tools}"'
+alias labscan='labcd && cd scans'
+alias labnotes='labcd && cd notes'
+alias labevidence='labcd && cd evidence'
+alias lablogs='labcd && cd logs'
+alias netports='sudo ss -tulpn'
+alias listening='sudo ss -ltnp'
+alias now='date "+%d-%m-%Y %H:%M:%S"'
 ZSH_CONFIG
 
 "$ZSH_BIN" -n "$ZSHRC_TMP"

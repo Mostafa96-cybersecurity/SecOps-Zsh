@@ -2,13 +2,16 @@
 
 A portable, user-level Zsh environment installer for **Parrot OS, Kali Linux, Debian, and Ubuntu**. It installs Oh My Zsh, Powerlevel10k, useful shell plugins, and a practical set of command-line tools for system administration, scripting, and security-lab workflows.
 
-The project is intentionally generic: it does not contain a personal name, personal username, email address, machine name, or personal profile.
+The project does not add machine-specific settings or personal profile data to the installer.
 
 ## Features
 
 - Zsh configured as the user's default login shell.
 - Oh My Zsh framework.
 - Powerlevel10k two-line prompt with a muted, high-contrast color palette and date/time display (DD-MM-YYYY HH:MM:SS) with bold dark text on a bright cyan-blue background.
+- Clear lab prompt: regular users use a violet identity, root uses a strong red identity, and active lab targets appear beside the account identity.
+- Lab session helpers create target-specific evidence, scan, log, and note folders and track the active target and session start time.
+- Fast shell helpers for network listeners, lab navigation, timestamped notes, command-log snapshots, and session status.
 - Command autosuggestions and syntax highlighting while typing.
 - Optional Wave Terminal integration:
   - Zsh as the local shell.
@@ -26,6 +29,7 @@ The project is intentionally generic: it does not contain a personal name, perso
 | Operating system | Support |
 |---|---|
 | Parrot OS | Supported (APT-based releases) |
+| Kali Linux | Supported (APT-based releases) |
 | Debian | Supported (APT-based releases) |
 | Ubuntu | Supported (APT-based releases) |
 | Other Debian-derived distributions | Best-effort only; not part of the supported/tested target |
@@ -45,7 +49,7 @@ The installer requires `apt-get`, `apt-cache`, `sudo`, Python 3, and a working A
 Clone the repository:
 
 ```bash
-git clone https://github.com/<YOUR-USERNAME>/SecOps-Zsh.git
+git clone https://github.com/Mostafa96-cybersecurity/SecOps-Zsh.git
 cd SecOps-Zsh
 ```
 
@@ -257,7 +261,7 @@ The installer itself protects the two managed startup files: it backs them up, c
 
 ## License
 
-Choose and add a license before publishing this repository (for example, MIT if that matches your intent).
+MIT License. See [LICENSE](LICENSE).
 
 
 
