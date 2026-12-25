@@ -1,0 +1,1102 @@
+#!/usr/bin/env bash
+# SecOps-Zsh: portable Zsh environment for Parrot, Kali, Debian and Ubuntu.
+# Run as the target user: bash SecOps-Zsh.sh
+
+set -Eeuo pipefail
+umask 077
+
+APP="SecOps-Zsh"
+STAMP="$(date +%Y%m%d-%H%M%S)-$$"
+TARGET_USER="$(id -un)"
+HOME_DIR="${HOME:?HOME is not set}"
+OMZ_DIR="$HOME_DIR/.oh-my-zsh"
+CUSTOM_DIR="$OMZ_DIR/custom"
+ZSHRC="$HOME_DIR/.zshrc"
+P10K="$HOME_DIR/.p10k.zsh"
+WAVE_DIR="$HOME_DIR/.config/waveterm"
+PROJECTS_DIR="$HOME_DIR/Projects"
+
+log()  { printf '[%s] %s\n' "$APP" "$*"; }
+warn() { printf '[%s] WARNING: %s\n' "$APP" "$*" >&2; }
+die()  { printf '[%s] ERROR: %s\n' "$APP" "$*" >&2; exit 1; }
+on_error() {
+  local rc=$?
+  trap - ERR
+  local line="${BASH_LINENO[0]:-$LINENO}"
+  [[ -z "${ZSHRC_TMP:-}" ]] || rm -f -- "$ZSHRC_TMP"
+  [[ -z "${P10K_TMP:-}" ]] || rm -f -- "$P10K_TMP"
+  printf '[%s] ERROR: failed near line %s (exit %s)\n' "$APP" "$line" "$rc" >&2
+  exit "$rc"
+}
+trap on_error ERR
+
+# ---------------------------------------------------------------------------
+# Local privilege-escalation configuration audit.
+# --audit is read-only. Installer-managed shell files are hardened separately
+# after they are written (chmod 0600); the audit never changes anything.
+# ---------------------------------------------------------------------------
+AUDIT_ISSUES=0
+AUDIT_WARNINGS=0
+AUDIT_CHECKS=0
+RED=$'\033[1;31m'; RED_SOFT=$'\033[31m'; GREEN=$'\033[1;32m'
+YELLOW=$'\033[1;33m'; BLUE=$'\033[1;34m'; RESET=$'\033[0m'
+
+audit_pass() {
+  AUDIT_CHECKS=$((AUDIT_CHECKS + 1))
+  printf '%s[PASS]%s %s\n' "$GREEN" "$RESET" "$*"
+}
+audit_issue() {
+  AUDIT_CHECKS=$((AUDIT_CHECKS + 1)); AUDIT_ISSUES=$((AUDIT_ISSUES + 1))
+  printf '%s[HIGH RISK]%s %s\n' "$RED" "$RESET" "$1"
+  printf '%s         Suggested fix: %s%s\n' "$RED_SOFT" "$2" "$RESET"
+}
+audit_review() {
+  AUDIT_CHECKS=$((AUDIT_CHECKS + 1)); AUDIT_WARNINGS=$((AUDIT_WARNINGS + 1))
+  printf '%s[REVIEW]%s %s\n' "$YELLOW" "$RESET" "$1"
+  printf '%s        Suggested action: %s%s\n' "$RED_SOFT" "$2" "$RESET"
+}
+audit_info() { printf '%s[INFO]%s %s\n' "$BLUE" "$RESET" "$*"; }
+
+audit_find_command() {
+  local name="$1" candidate
+  candidate="$(command -v "$name" 2>/dev/null || true)"
+  if [[ -n "$candidate" ]]; then printf '%s\n' "$candidate"; return 0; fi
+  for candidate in "/usr/sbin/$name" "/sbin/$name" "/usr/bin/$name" "/bin/$name"; do
+    if [[ -x "$candidate" && ! -d "$candidate" ]]; then printf '%s\n' "$candidate"; return 0; fi
+  done
+  return 1
+}
+
+audit_mode() { stat -Lc '%a' -- "$1" 2>/dev/null; }
+audit_owner() { stat -Lc '%U' -- "$1" 2>/dev/null; }
+audit_group() { stat -Lc '%G' -- "$1" 2>/dev/null; }
+audit_group_has_other_member() {
+  local gid="$1" entry members member user primary_gid
+  entry="$(getent group "$gid" 2>/dev/null || true)"
+  members="${entry##*:}"
+  if [[ -n "$members" ]]; then
+    IFS=, read -r -a member_list <<< "$members"
+    for member in "${member_list[@]}"; do
+      [[ -n "$member" && "$member" != "$(id -un)" ]] && return 0
+    done
+  fi
+  while IFS=: read -r user _ _ primary_gid _; do
+    if [[ "$user" != "$(id -un)" && "$primary_gid" == "$gid" ]]; then return 0; fi
+  done < <(getent passwd)
+  return 1
+}
+
+audit_has_group_other_write() {
+  local m n gid
+  m="$(audit_mode "$1")" || return 2
+  n=$((8#$m))
+  (( (n & 0002) != 0 )) && return 0
+  if (( (n & 0020) != 0 )); then
+    gid="$(stat -Lc '%g' -- "$1" 2>/dev/null)" || return 2
+    audit_group_has_other_member "$gid"
+    return $?
+  fi
+  return 1
+}
+
+# Return 0 only when a non-owner can plausibly traverse every parent.
+# Other-execute is direct exposure; group-execute counts only if another
+# account is actually a member of that group. Named ACLs are REVIEW-only.
+audit_parent_access() {
+  local target="$1" parent mode n owner_uid group_gid acl
+  parent="$(dirname -- "$target")"
+  while [[ "$parent" != / && -n "$parent" ]]; do
+    mode="$(audit_mode "$parent")" || return 2
+    n=$((8#$mode))
+    owner_uid="$(stat -Lc '%u' -- "$parent" 2>/dev/null)" || return 2
+    group_gid="$(stat -Lc '%g' -- "$parent" 2>/dev/null)" || return 2
+    if (( owner_uid != 0 && owner_uid != EUID && (n & 0100) != 0 )); then return 0; fi
+    if (( (n & 0001) != 0 )); then return 0; fi
+    if (( (n & 0010) != 0 )); then
+      audit_group_has_other_member "$group_gid" && return 0
+    fi
+    if command -v getfacl >/dev/null 2>&1; then
+      acl="$(getfacl -cp -- "$parent" 2>/dev/null || true)"
+      if grep -Eq '^(user|group):[^:]+:' <<< "$acl"; then return 2; fi
+    fi
+    parent="$(dirname -- "$parent")"
+  done
+  return 1
+}
+
+audit_system_file() {
+  local f="$1" expected_owner="$2" expected_group="$3" expected_mode="$4"
+  local owner group mode
+  [[ -e "$f" ]] || return 0
+  if [[ -L "$f" || ! -f "$f" ]]; then
+    audit_review "Protected policy path is not a regular file or is a symlink: $f." \
+      "Inspect the link/type and restore the distribution's package-managed file; do not apply chmod/chown through an unexpected symlink."
+    return 0
+  fi
+  owner="$(audit_owner "$f" || printf unknown)"
+  group="$(audit_group "$f" || printf unknown)"
+  mode="$(audit_mode "$f" || printf unknown)"
+  if [[ "$owner" != "$expected_owner" || "$group" != "$expected_group" || "$mode" != "$expected_mode" ]]; then
+    audit_issue "Protected system file differs from the security baseline: $f (actual=$owner:$group $mode; expected=$expected_owner:$expected_group $expected_mode)." \
+      "After confirming this is the standard package-managed file, run: sudo chown $expected_owner:$expected_group -- '$f' && sudo chmod $expected_mode -- '$f'"
+  else
+    audit_pass "Protected system file matches its expected owner/group/mode: $f ($expected_owner:$expected_group $expected_mode)."
+  fi
+}
+
+audit_socket() {
+  local sock="$1" owner group mode info
+  [[ -S "$sock" ]] || return 1
+  owner="$(stat -c '%U' -- "$sock" 2>/dev/null || printf unknown)"
+  group="$(stat -c '%G' -- "$sock" 2>/dev/null || printf unknown)"
+  mode="$(stat -c '%a' -- "$sock" 2>/dev/null || printf unknown)"
+  info="$sock (owner=$owner, group=$group, mode=$mode)"
+  if [[ "$(id -u)" -eq 0 ]]; then
+    audit_info "Audit is running as root; root access to this socket is expected: $info"
+  elif [[ "$owner" == root && -w "$sock" ]]; then
+    audit_issue "Current account can write to a root-owned container-engine socket: $info." \
+      "Restrict socket access to trusted administrators. Remove unnecessary group membership or ACL grants; do not chmod the socket blindly."
+  elif [[ "$owner" == root ]]; then
+    audit_pass "Root-owned container socket is not writable by this account: $info."
+  elif [[ "$owner" == "$(id -un)" ]]; then
+    audit_info "User-scoped container socket belongs to the current account: $info. This is not, by itself, root-daemon access."
+  else
+    audit_review "Container socket found with non-root owner; privilege impact depends on the daemon and ACL: $info." \
+      "Verify whether the socket controls a rootful daemon and inspect its ACL and service configuration."
+  fi
+  return 0
+}
+
+audit_main() {
+  # ERR traps inherited into command substitutions can produce misleading
+  # duplicate errors for expected probe failures. Disable only during audit.
+  trap - ERR
+  AUDIT_ISSUES=0; AUDIT_WARNINGS=0; AUDIT_CHECKS=0
+  local f owner mode n groups group path p found=0 socket_seen=0 local_access=0
+  local audit_home visudo_output sudo_output cap_found=0 VISUDO_BIN GETCAP_BIN
+  local -a path_items=()
+  local -A seen_path=() seen_socket=()
+  audit_home="$(getent passwd "$(id -u)" 2>/dev/null | cut -d: -f6)"
+  [[ -n "$audit_home" ]] || audit_home="$HOME_DIR"
+
+  printf '\n%s============================================================%s\n' "$BLUE" "$RESET"
+  printf '%s SecOps-Zsh | LOCAL SECURITY AUDIT%s\n' "$BLUE" "$RESET"
+  printf '%s============================================================%s\n' "$BLUE" "$RESET"
+  audit_info "Account: $(id -un) (UID $(id -u)); home: $audit_home; host: $(hostname 2>/dev/null || printf unknown)"
+  audit_info "Audit mode is read-only. It does not alter files, permissions, services, or accounts."
+  audit_info "Findings describe observable configuration risk; no generic audit can guarantee exploitability or absence of vulnerabilities."
+
+  # Exact Debian-family baseline for security-critical account, sudo and loader files.
+  audit_system_file /etc/passwd root root 644
+  audit_system_file /etc/group root root 644
+  audit_system_file /etc/shadow root shadow 640
+  audit_system_file /etc/gshadow root shadow 640
+  audit_system_file /etc/sudoers root root 440
+  audit_system_file /etc/ld.so.preload root root 644
+  audit_system_file /etc/ld.so.conf root root 644
+  if [[ -d /etc/sudoers.d ]]; then
+    while IFS= read -r -d '' f; do audit_system_file "$f" root root 440; done \
+      < <(find /etc/sudoers.d -maxdepth 1 -type f -print0 2>/dev/null)
+  fi
+
+  # SSH host private keys must be private; public keys and sshd_config are readable.
+  for f in /etc/ssh/ssh_host_*_key; do
+    [[ -e "$f" ]] || continue
+    audit_system_file "$f" root root 600
+  done
+  for f in /etc/ssh/ssh_host_*_key.pub /etc/ssh/sshd_config; do
+    [[ -e "$f" ]] || continue
+    audit_system_file "$f" root root 644
+  done
+
+  VISUDO_BIN="$(audit_find_command visudo || true)"
+  if [[ -n "$VISUDO_BIN" ]]; then
+    if [[ "$(id -u)" -eq 0 ]]; then
+      if visudo_output="$("$VISUDO_BIN" -c 2>&1)"; then
+        audit_pass "sudoers syntax validation passed."
+      elif grep -Eiq 'syntax error|parse error|bad permissions' <<< "$visudo_output"; then
+        audit_issue "visudo reported a sudoers syntax/permission error: $visudo_output" "Correct the reported file with visudo, keeping an existing administrative session open."
+      else
+        audit_review "visudo could not complete validation (permission or execution issue): $visudo_output" "Run '$VISUDO_BIN -c' from an authorized administrative session and inspect its output."
+      fi
+    else
+      if visudo_output="$(sudo -n "$VISUDO_BIN" -c 2>&1)"; then
+        audit_pass "sudoers syntax validation passed."
+      elif grep -Eiq 'syntax error|parse error|bad permissions' <<< "$visudo_output"; then
+        audit_issue "visudo reported a sudoers syntax/permission error: $visudo_output" "Correct the reported file with sudo visudo, keeping an administrative session open."
+      else
+        audit_review "sudoers validation could not run non-interactively: $visudo_output" "Run 'sudo $VISUDO_BIN -c' from an authorized administrative session."
+      fi
+    fi
+  else
+    audit_review "visudo is unavailable; sudoers syntax was not checked." "Install the distribution's sudo package if sudo policy validation is required."
+  fi
+
+  groups=" $(id -nG 2>/dev/null || true) "
+  # Docker group is a risk only when it actually grants access to a rootful
+  # daemon socket. The socket is checked below; group membership alone is not
+  # treated as proof that a live root daemon is reachable.
+  if [[ "$groups" == *" docker "* ]]; then
+    if [[ -S /run/docker.sock || -S /var/run/docker.sock ]]; then
+      audit_info "Account is in docker group; effective access is evaluated against the live socket below."
+    else
+      audit_review "Account is in docker group, but no standard Docker socket is currently present." \
+        "Verify whether a rootful Docker daemon uses a custom socket; remove membership if it is not required."
+    fi
+  else
+    audit_pass "Current account is not in the docker group."
+  fi
+
+  if [[ "$groups" == *" lxd "* ]]; then
+    audit_issue "Current account belongs to lxd; access to a privileged LXD daemon can provide host-level control." \
+      "Remove unnecessary membership or verify that the daemon is deliberately configured for restricted, unprivileged use."
+  else audit_pass "Current account is not in the lxd group."; fi
+  if [[ "$groups" == *" disk "* ]]; then
+    audit_issue "Current account belongs to disk; raw block-device access may expose or modify sensitive host data." \
+      "Remove unnecessary disk-group membership and use narrowly scoped storage permissions."
+  else audit_pass "Current account is not in the disk group."; fi
+
+  # Check known Docker/Podman sockets. Canonical paths avoid duplicate reports
+  # caused by /var/run -> /run symlinks.
+  for f in /run/docker.sock /var/run/docker.sock /run/podman/podman.sock "/run/user/$(id -u)/podman/podman.sock"; do
+    [[ -S "$f" ]] || continue
+    path="$(readlink -f -- "$f" 2>/dev/null || printf '%s' "$f")"
+    [[ -n "${seen_socket[$path]:-}" ]] && continue
+    seen_socket[$path]=1; socket_seen=1
+    audit_socket "$f" || true
+  done
+  if (( socket_seen == 0 )); then
+    audit_info "No standard Docker/Podman sockets were found at the inspected paths. Custom socket paths are not covered."
+  fi
+
+  if command -v sudo >/dev/null 2>&1; then
+    if sudo_output="$(sudo -n -l 2>&1)"; then
+      if grep -q 'NOPASSWD' <<< "$sudo_output"; then
+        audit_review "A visible sudo rule grants one or more commands without a password." "Review 'sudo -l'; remove broad NOPASSWD rules and narrowly scope any required exception."
+      else
+        audit_pass "No NOPASSWD rule was visible in the non-interactive sudo listing."
+      fi
+    else
+      audit_review "Sudo privileges could not be listed without an interactive prompt." "Review 'sudo -l' manually from the account's normal session."
+    fi
+  fi
+
+  if [[ ! -d "$audit_home" ]]; then
+    audit_review "The account home directory is missing or inaccessible: $audit_home." "Verify the passwd home path and mount availability; home permissions could not be audited."
+  else
+    owner="$(audit_owner "$audit_home" || printf unknown)"
+    mode="$(audit_mode "$audit_home" || printf unknown)"
+    if [[ "$owner" == unknown || "$mode" == unknown ]]; then
+      audit_review "Home directory ownership/permissions could not be read: $audit_home." "Rerun with sufficient read access and verify the home mount."
+    elif [[ "$owner" != "$(id -un)" ]]; then
+      audit_issue "Home directory is not owned by the current account (owner=$owner)." "Verify the intended account/home mapping and restore correct ownership only after checking mounted/shared-home policy."
+    elif (( (8#$mode & 0022) != 0 )); then
+      audit_issue "Home directory is writable by group/others (mode=$mode)." "Remove unintended group/other write access after reviewing shared-home requirements."
+    else audit_pass "Home directory ownership and write permissions are restrictive (owner=$owner, mode=$mode)."; fi
+  fi
+
+  # These are managed by the installer and should be private (0600). A
+  # group-writable file under a private 0700 home is not a demonstrated
+  # cross-account exploit, so report REVIEW rather than HIGH RISK.
+  for f in "$audit_home/.zshrc" "$audit_home/.p10k.zsh"; do
+    [[ -e "$f" ]] || continue
+    owner="$(audit_owner "$f" || printf unknown)"
+    mode="$(audit_mode "$f" || printf unknown)"
+    if [[ "$owner" != "$(id -un)" ]]; then
+      audit_issue "Managed Zsh file is not owned by the current account: $f (owner=$owner)." "Verify file provenance, then restore ownership to the intended user."
+    elif [[ "$mode" != 600 ]]; then
+      audit_review "Managed Zsh file is not private mode 0600: $f (current mode=$mode)." "Run: bash '$0' --fix-permissions, review the proposed changes, and approve to secure managed Zsh files and allowlisted system files."
+    else audit_pass "Managed Zsh file is owned by the current user and private (0600): $f."; fi
+  done
+
+  for f in "$audit_home/.zshenv" "$audit_home/.zprofile" "$audit_home/.bashrc" "$audit_home/.profile"; do
+    [[ -e "$f" ]] || continue
+    owner="$(audit_owner "$f" || printf unknown)"
+    mode="$(audit_mode "$f" || printf unknown)"
+    if [[ "$owner" != "$(id -un)" ]]; then
+      audit_review "Shell startup file has unexpected ownership: $f (owner=$owner)." "Inspect its provenance and ensure only the intended account can modify it."
+    elif audit_has_group_other_write "$f"; then
+      if audit_parent_access "$f"; then local_access=0; else local_access=$?; fi
+      if (( local_access == 0 )); then
+        audit_issue "Shell startup file is writable by group/others and its parent path is traversable: $f (mode=$mode)." "Remove unintended group/other write bits after reviewing the intended sharing model."
+      elif (( local_access == 2 )); then
+        audit_review "Shell startup file has group/other write bits but parent ACLs prevent a definitive reachability decision: $f." "Inspect ACLs with getfacl and restrict access if not intentional."
+      else
+        audit_pass "Shell startup file has extra mode bits but is shielded by a private parent directory: $f."
+      fi
+    else audit_pass "Shell startup file ownership/write permissions look safe: $f."; fi
+  done
+
+  # Deduplicate PATH entries. A writable directory is only HIGH RISK when
+  # another account can traverse the complete parent path; otherwise REVIEW.
+  IFS=: read -r -a path_items <<< "${PATH:-}"
+  for p in "${path_items[@]}"; do
+    [[ -n "$p" && -d "$p" ]] || continue
+    path="$(readlink -f -- "$p" 2>/dev/null || printf '%s' "$p")"
+    [[ -n "${seen_path[$path]:-}" ]] && continue
+    seen_path[$path]=1
+    if audit_has_group_other_write "$p"; then
+      if audit_parent_access "$p"; then local_access=0; else local_access=$?; fi
+      if (( local_access == 0 )); then
+        audit_issue "PATH directory is group/other-writable and traversable by other accounts: $p." \
+          "Restrict write access to trusted administrators; writable PATH entries can enable command hijacking."
+      elif (( local_access == 2 )); then
+        audit_review "PATH directory is group/other-writable, but ACLs make cross-account reachability uncertain: $p." \
+          "Inspect each parent ACL with getfacl; do not assume the directory is exposed."
+      else
+        audit_pass "Writable PATH directory is protected by a private parent directory: $p."
+      fi
+      found=1
+    fi
+  done
+  (( found != 0 )) || audit_pass "No exposed group/other-writable PATH directories were found (duplicate PATH entries ignored)."
+
+  # Scan all matching directories without head(1), avoiding SIGPIPE under
+  # pipefail. A bounded output count is deliberately not used: incomplete scans
+  # must not be reported as complete.
+  for p in /etc /usr/local /opt /var/spool /home /tmp /var/tmp; do
+    [[ -d "$p" ]] || continue
+    while IFS= read -r -d '' f; do
+      mode="$(audit_mode "$f" || printf unknown)"
+      [[ "$mode" != unknown ]] || continue
+      if (( (8#$mode & 0002) != 0 && (8#$mode & 01000) == 0 )); then
+        if audit_parent_access "$f"; then local_access=0; else local_access=$?; fi
+        if (( local_access == 0 )); then
+          audit_issue "World-writable directory without sticky bit is reachable by other accounts: $f." "Review required access and remove world-write permission unless explicitly justified."
+        elif (( local_access == 2 )); then
+          audit_review "World-writable directory has ACLs that prevent a definitive reachability decision: $f." "Inspect parent ACLs and directory ACLs with getfacl."
+        fi
+      fi
+    done < <(find "$p" -xdev -type d -perm -0002 ! -perm -1000 -print0 2>/dev/null)
+  done
+
+  # SUID/SGID scans: no find|head pipeline, so no SIGPIPE/duplicate ERR trap.
+  while IFS= read -r -d '' f; do
+    owner="$(audit_owner "$f" || printf unknown)"
+    mode="$(audit_mode "$f" || printf unknown)"
+    if [[ "$owner" != root ]]; then
+      audit_review "SUID executable is owned by a non-root account: $f (owner=$owner, mode=$mode)." "Verify package ownership and whether the SUID bit is intentional; do not remove it blindly."
+    elif audit_has_group_other_write "$f"; then
+      audit_issue "Root-owned SUID executable is writable by group/others: $f (mode=$mode)." "Verify package integrity and restore vendor permissions after confirming the expected mode."
+    fi
+  done < <(find /usr/bin /usr/sbin /bin /sbin /usr/local/bin /usr/local/sbin -xdev -type f -perm -4000 -print0 2>/dev/null)
+  audit_info "SUID scan completed in standard executable directories; custom locations are not included."
+
+  while IFS= read -r -d '' f; do
+    owner="$(audit_owner "$f" || printf unknown)"
+    group="$(audit_group "$f" || printf unknown)"
+    mode="$(audit_mode "$f" || printf unknown)"
+    if [[ "$group" == root ]] && audit_has_group_other_write "$f"; then
+      audit_issue "Root-group SGID executable is writable by group/others: $f (owner=$owner, mode=$mode)." "Verify package integrity and restore vendor permissions only after confirming the expected mode."
+    elif [[ "$owner" != root && "$group" == root ]]; then
+      audit_review "SGID executable grants root group privileges: $f (owner=$owner, mode=$mode)." "Confirm it is required and package-managed; remove SGID only if the vendor configuration does not require it."
+    fi
+  done < <(find /usr/bin /usr/sbin /bin /sbin /usr/local/bin /usr/local/sbin -xdev -type f -perm -2000 -print0 2>/dev/null)
+  audit_info "SGID scan completed in standard executable directories; custom locations are not included."
+
+  GETCAP_BIN="$(audit_find_command getcap || true)"
+  if [[ -n "$GETCAP_BIN" ]]; then
+    while IFS= read -r line; do
+      [[ -n "$line" ]] || continue
+      cap_found=1
+      audit_review "Linux file capability found: $line" "Compare with the owning package's vendor defaults; remove only capabilities proven unnecessary."
+    done < <("$GETCAP_BIN" -r /usr/bin /usr/sbin /bin /sbin /usr/local/bin 2>/dev/null)
+    (( cap_found != 0 )) || audit_pass "No file capabilities were reported in the inspected executable directories."
+  else
+    audit_review "getcap is unavailable; file capabilities were not inspected." "Install libcap2-bin (or the distribution equivalent) and rerun the audit."
+  fi
+
+  for p in /etc/cron.d /etc/cron.daily /etc/cron.hourly /etc/cron.weekly /etc/cron.monthly /var/spool/cron /etc/systemd/system /usr/lib/systemd/system /lib/systemd/system /etc/profile.d /etc/pam.d /etc/ld.so.conf.d; do
+    [[ -d "$p" ]] || continue
+    while IFS= read -r -d '' f; do
+      owner="$(audit_owner "$f" || printf unknown)"
+      group="$(audit_group "$f" || printf unknown)"
+      mode="$(audit_mode "$f" || printf unknown)"
+      # Debian-family per-user crontabs are intentionally owned by their
+      # account, group crontab, and mode 0600. Treat that vendor layout as
+      # valid instead of incorrectly flagging every user's crontab as HIGH.
+      if [[ "$p" == /var/spool/cron ]]; then
+        local cron_user="${f##*/}"
+        if getent passwd "$cron_user" >/dev/null 2>&1 &&
+           [[ "$owner" == "$cron_user" && "$group" == crontab && "$mode" == 600 ]]; then
+          continue
+        fi
+      fi
+      if [[ "$owner" != root ]] || audit_has_group_other_write "$f"; then
+        audit_issue "Privileged startup/scheduled-task file has unexpected owner or write permissions: $f (owner=$owner, group=$group, mode=$mode)." "Verify package/vendor ownership and remove unintended group/other write access after inspecting the file."
+      fi
+    done < <(find "$p" -xdev -type f -print0 2>/dev/null)
+  done
+
+  printf '\n%s-------------------- AUDIT SUMMARY --------------------%s\n' "$BLUE" "$RESET"
+  printf 'Checks reported: %s\n' "$AUDIT_CHECKS"
+  printf '%sHigh-risk findings: %s%s\n' "$RED" "$AUDIT_ISSUES" "$RESET"
+  printf '%sReview items: %s%s\n' "$YELLOW" "$AUDIT_WARNINGS" "$RESET"
+  audit_info "Read-only audit completed. No remediation was applied."
+  audit_info "Limitations: SUID/SGID scans cover standard executable directories; custom executable paths and custom container socket paths are not covered."
+  audit_info "This is a configuration audit, not a CVE scanner, exploit test, or guarantee that the host is vulnerability-free."
+  printf '%s-------------------------------------------------------%s\n\n' "$BLUE" "$RESET"
+  trap on_error ERR
+  return 0
+}
+
+
+# ----------------------------------------------
+# Explicit, allowlisted permission remediation.
+# This intentionally does NOT "chmod -R" system trees, alter SUID/SGID,
+# remove file capabilities, change group memberships, or rewrite file contents.
+fix_permissions_main() {
+  [[ "$EUID" -ne 0 ]] || die "Run --fix-permissions as the target account, not with sudo. The script will request sudo itself."
+  command -v sudo >/dev/null 2>&1 || die "sudo is required for system permission remediation."
+
+  printf '\n%s============================================================%s\n' "$BLUE" "$RESET"
+  printf '%s SecOps-Zsh | PERMISSION REMEDIATION PLAN%s\n' "$BLUE" "$RESET"
+  printf '%s============================================================%s\n' "$BLUE" "$RESET"
+  printf '%sThis operation changes only known, allowlisted files after your approval.%s\n' "$YELLOW" "$RESET"
+  printf '%sIt does not change file contents, memberships, capabilities, SUID/SGID, or unknown paths.%s\n\n' "$YELLOW" "$RESET"
+
+  local -a system_specs=(
+    "/etc/passwd|root|root|644"
+    "/etc/group|root|root|644"
+    "/etc/shadow|root|shadow|640"
+    "/etc/gshadow|root|shadow|640"
+    "/etc/sudoers|root|root|440"
+    "/etc/ld.so.preload|root|root|644"
+    "/etc/ld.so.conf|root|root|644"
+  )
+  local spec path owner group mode current_owner current_group current_mode
+  local changes=0 skipped=0
+  local -a targets=()
+
+  for spec in "${system_specs[@]}"; do
+    IFS='|' read -r path owner group mode <<< "$spec"
+    [[ -e "$path" || -L "$path" ]] || continue
+    if [[ -L "$path" || ! -f "$path" ]]; then
+      warn "SKIP unsafe file type (symlink/non-regular): $path"
+      ((skipped+=1))
+      continue
+    fi
+    current_owner="$(stat -c '%U' -- "$path" 2>/dev/null || printf unknown)"
+    current_group="$(stat -c '%G' -- "$path" 2>/dev/null || printf unknown)"
+    current_mode="$(stat -c '%a' -- "$path" 2>/dev/null || printf unknown)"
+    if [[ "$current_owner:$current_group:$current_mode" != "$owner:$group:$mode" ]]; then
+      printf '  [FIX] %-28s %s:%s %s  ->  %s:%s %s\n' "$path" "$current_owner" "$current_group" "$current_mode" "$owner" "$group" "$mode"
+      targets+=("$spec")
+      ((changes+=1))
+    fi
+  done
+
+  # Sudo include files: safe to normalize only regular, non-symlink files
+  # directly inside sudoers.d; visudo validates policy after changes.
+  if [[ -d /etc/sudoers.d ]]; then
+    while IFS= read -r -d '' path; do
+      [[ ! -L "$path" && -f "$path" ]] || { warn "SKIP unsafe sudoers include: $path"; ((skipped+=1)); continue; }
+      current_owner="$(stat -c '%U' -- "$path" 2>/dev/null || printf unknown)"
+      current_group="$(stat -c '%G' -- "$path" 2>/dev/null || printf unknown)"
+      current_mode="$(stat -c '%a' -- "$path" 2>/dev/null || printf unknown)"
+      if [[ "$current_owner:$current_group:$current_mode" != "root:root:440" ]]; then
+        printf '  [FIX] %-28s %s:%s %s  ->  root:root 440\n' "$path" "$current_owner" "$current_group" "$current_mode"
+        targets+=("$path|root|root|440")
+        ((changes+=1))
+      fi
+    done < <(find /etc/sudoers.d -mindepth 1 -maxdepth 1 -type f -print0 2>/dev/null)
+  fi
+
+  # SSH host keys/config: known vendor defaults only; refuse symlinks.
+  for path in /etc/ssh/ssh_host_*_key; do
+    [[ -e "$path" || -L "$path" ]] || continue
+    if [[ -L "$path" || ! -f "$path" ]]; then warn "SKIP unsafe SSH key path: $path"; ((skipped+=1)); continue; fi
+    current_owner="$(stat -c '%U' -- "$path" 2>/dev/null || printf unknown)"
+    current_group="$(stat -c '%G' -- "$path" 2>/dev/null || printf unknown)"
+    current_mode="$(stat -c '%a' -- "$path" 2>/dev/null || printf unknown)"
+    if [[ "$current_owner:$current_group:$current_mode" != "root:root:600" ]]; then
+      printf '  [FIX] %-28s %s:%s %s  ->  root:root 600\n' "$path" "$current_owner" "$current_group" "$current_mode"
+      targets+=("$path|root|root|600"); ((changes+=1))
+    fi
+  done
+  for path in /etc/ssh/ssh_host_*_key.pub /etc/ssh/sshd_config; do
+    [[ -e "$path" || -L "$path" ]] || continue
+    if [[ -L "$path" || ! -f "$path" ]]; then warn "SKIP unsafe SSH config path: $path"; ((skipped+=1)); continue; fi
+    current_owner="$(stat -c '%U' -- "$path" 2>/dev/null || printf unknown)"
+    current_group="$(stat -c '%G' -- "$path" 2>/dev/null || printf unknown)"
+    current_mode="$(stat -c '%a' -- "$path" 2>/dev/null || printf unknown)"
+    if [[ "$current_owner:$current_group:$current_mode" != "root:root:644" ]]; then
+      printf '  [FIX] %-28s %s:%s %s  ->  root:root 644\n' "$path" "$current_owner" "$current_group" "$current_mode"
+      targets+=("$path|root|root|644"); ((changes+=1))
+    fi
+  done
+
+  # SecOps-Zsh-owned config files are handled separately as the current user.
+  local managed_file
+  for managed_file in "$ZSHRC" "$P10K"; do
+    [[ -e "$managed_file" || -L "$managed_file" ]] || continue
+    if [[ -L "$managed_file" || ! -f "$managed_file" ]]; then
+      warn "SKIP unsafe managed config path: $managed_file"; ((skipped+=1)); continue
+    fi
+    if [[ "$(stat -c '%u' -- "$managed_file")" != "$(id -u)" ]]; then
+      warn "SKIP managed config not owned by current user: $managed_file"; ((skipped+=1)); continue
+    fi
+    if [[ "$(stat -c '%a' -- "$managed_file")" != "600" ]]; then
+      printf '  [FIX] %-28s current-user mode -> 600 (backup first)\n' "$managed_file"
+      ((changes+=1))
+    fi
+  done
+
+  if (( changes == 0 )); then
+    log "No allowlisted permission changes are required."
+    (( skipped > 0 )) && warn "$skipped path(s) were skipped for safety; inspect them manually."
+    return 0
+  fi
+
+  printf '\nPlanned changes: %s | Skipped unsafe paths: %s\n' "$changes" "$skipped"
+  printf 'Apply these permission/ownership corrections? [y/N] '
+  local answer
+  read -r answer
+  [[ "$answer" =~ ^([yY]|[yY][eE][sS])$ ]] || { log "No changes applied."; return 0; }
+
+  sudo -v
+  local failed=0
+  for spec in "${targets[@]}"; do
+    IFS='|' read -r path owner group mode <<< "$spec"
+    # Recheck immediately before privileged operation to avoid following a
+    # path that changed into a symlink after the preview.
+    if ! sudo test -f "$path" || sudo test -L "$path"; then
+      warn "Refusing changed/unsafe path at apply time: $path"
+      failed=1
+      continue
+    fi
+    if ! sudo chown "$owner:$group" -- "$path" || ! sudo chmod "$mode" -- "$path"; then
+      warn "Failed to remediate: $path"
+      failed=1
+    else
+      log "Repaired $path -> $owner:$group $mode"
+    fi
+  done
+
+  # Apply user-owned Zsh config changes with private backups.
+  for managed_file in "$ZSHRC" "$P10K"; do
+    [[ -f "$managed_file" && ! -L "$managed_file" ]] || continue
+    [[ "$(stat -c '%u' -- "$managed_file")" == "$(id -u)" ]] || continue
+    if [[ "$(stat -c '%a' -- "$managed_file")" != "600" ]]; then
+      cp -a -- "$managed_file" "${managed_file}.backup-${STAMP}"
+      chmod 600 -- "${managed_file}.backup-${STAMP}" "$managed_file"
+      log "Secured $managed_file; backup: ${managed_file}.backup-${STAMP}"
+    fi
+  done
+
+  local visudo_bin
+  visudo_bin="$(audit_find_command visudo || true)"
+  if [[ -n "$visudo_bin" ]]; then
+    if ! sudo "$visudo_bin" -c; then
+      warn "visudo validation failed. Keep the current admin session open and inspect sudoers before further changes."
+      failed=1
+    fi
+  fi
+
+  if (( failed == 0 )); then
+    log "Remediation pass completed. Run '$0 --audit' to verify."
+  else
+    warn "Remediation completed with errors. Review messages, then run '$0 --audit'."
+    return 1
+  fi
+}
+
+if [[ "${1:-}" == "--audit" ]]; then
+  [[ "$#" -eq 1 ]] || die "Usage: $0 [--audit|--fix-permissions]"
+  audit_main
+  exit 0
+elif [[ "${1:-}" == "--fix-permissions" || "${1:-}" == "--fix-permission" ]]; then
+  [[ "$#" -eq 1 ]] || die "Usage: $0 --fix-permissions"
+  fix_permissions_main
+  exit $?
+elif [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
+  printf 'Usage: %s [--audit|--fix-permissions]\n' "$0"
+  printf '  no option       Install/configure SecOps-Zsh, then run the local security audit.\n'
+  printf '  --audit         Run only the read-only local security audit; no installation or changes.\n'
+  printf '  --fix-permissions (or --fix-permission) Preview and optionally repair allowlisted risky system/config file permissions and secure managed Zsh configs.\n'
+  exit 0
+elif [[ "$#" -gt 0 ]]; then
+  die "Unknown option: $1 (use --help)"
+fi
+
+[[ "$EUID" -ne 0 ]] || die "Do not run as root. Run as the account that will use Zsh."
+command -v sudo >/dev/null 2>&1 || die "sudo is required for package installation and chsh."
+command -v apt-get >/dev/null 2>&1 || die "This installer supports APT-based systems only."
+command -v python3 >/dev/null 2>&1 || die "Python 3 is required to safely merge Wave JSON settings."
+[[ -r /etc/os-release ]] || die "Cannot identify the operating system."
+# shellcheck disable=SC1091
+. /etc/os-release
+
+OS_ID="${ID:-unknown}"
+OS_VERSION="${VERSION_ID:-unknown}"
+case "$OS_ID" in
+  parrot|kali|debian|ubuntu) ;;
+  *)
+    case " ${ID_LIKE:-} " in
+      *" debian "*) warn "Debian-derived OS '$OS_ID' detected; support is best-effort, not officially tested." ;;
+      *) die "Unsupported OS: ${PRETTY_NAME:-$OS_ID}. Supported: Parrot OS, Debian, Ubuntu." ;;
+    esac
+    ;;
+esac
+
+log "OS: ${PRETTY_NAME:-$OS_ID $OS_VERSION}"
+log "Target account: $TARGET_USER"
+log "Home: $HOME_DIR"
+
+# Refuse suspicious home paths and make sure sudo is usable before changing anything.
+[[ -d "$HOME_DIR" && -w "$HOME_DIR" ]] || die "Home directory is missing or not writable."
+sudo -v
+
+# Back up files this installer manages. Existing user configuration is preserved
+# in timestamped backups before the deterministic .zshrc and P10k config are written.
+backup_file() {
+  local file="$1"
+  if [[ -L "$file" ]]; then
+    die "Refusing to replace a symlink used as a managed config file: $file"
+  fi
+  if [[ -e "$file" ]]; then
+    [[ -f "$file" ]] || die "Expected a regular file but found another file type: $file"
+    cp -a -- "$file" "${file}.backup-${STAMP}"
+    chmod 600 -- "${file}.backup-${STAMP}"
+    log "Private backup created: ${file}.backup-${STAMP}"
+  fi
+}
+backup_file "$ZSHRC"
+backup_file "$P10K"
+
+export DEBIAN_FRONTEND=noninteractive
+log "Refreshing APT package indexes..."
+sudo apt-get update
+
+# Resolve package names against the active APT repositories. Debian-family
+# distributions sometimes rename transitional/virtual packages (for example,
+# dnsutils -> bind9-dnsutils). Required logical tools may have alternatives.
+apt_candidate() {
+  local package="$1"
+  apt-cache policy "$package" 2>/dev/null |
+    awk '/Candidate:/ {candidate=$2} END {if (candidate != "") print candidate}'
+}
+
+resolve_required() {
+  local logical="$1"
+  shift
+  local candidate package
+  for package in "$@"; do
+    candidate="$(apt_candidate "$package")"
+    if [[ -n "$candidate" && "$candidate" != "(none)" ]]; then
+      printf '%s\n' "$package"
+      return 0
+    fi
+  done
+  die "Required component '$logical' is unavailable. Tried: $*"
+}
+
+resolve_optional() {
+  local logical="$1"
+  shift
+  local candidate package
+  for package in "$@"; do
+    candidate="$(apt_candidate "$package")"
+    if [[ -n "$candidate" && "$candidate" != "(none)" ]]; then
+      printf '%s\n' "$package"
+      return 0
+    fi
+  done
+  warn "Optional component '$logical' unavailable; skipped (tried: $*)."
+  return 1
+}
+
+CORE_LOGICAL_PACKAGES=(
+  "zsh:zsh"
+  "git:git"
+  "curl:curl"
+  "CA certificates:ca-certificates"
+  "Python 3:python3"
+  "Python venv:python3-venv"
+  "passwd/chsh:passwd"
+  "tmux:tmux"
+  "Nmap:nmap"
+  "Netcat:netcat-openbsd netcat-traditional"
+  "tcpdump:tcpdump"
+  "DNS tools:dnsutils bind9-dnsutils"
+  "whois:whois"
+  "traceroute:traceroute"
+  "iproute2:iproute2"
+  "ping:iputils-ping"
+  "OpenSSL:openssl"
+)
+
+PACKAGES=()
+for item in "${CORE_LOGICAL_PACKAGES[@]}"; do
+  logical="${item%%:*}"
+  candidates="${item#*:}"
+  # Intentional word splitting: candidates is a space-separated list of package names.
+  # shellcheck disable=SC2086
+  selected="$(resolve_required "$logical" $candidates)"
+  PACKAGES+=("$selected")
+done
+
+# Prefer btop; fall back to htop when the repository does not provide btop.
+PROCESS_MONITOR="$(resolve_optional "process monitor" btop htop || true)"
+[[ -n "$PROCESS_MONITOR" ]] || die "Neither btop nor htop is available."
+PACKAGES+=("$PROCESS_MONITOR")
+
+OPTIONAL_LOGICAL_PACKAGES=(
+  "wget:wget"
+  "fzf:fzf"
+  "zoxide:zoxide"
+  "ripgrep:ripgrep"
+  "jq:jq"
+  "file:file"
+  "binutils:binutils"
+  "xxd:xxd"
+  "Python pip:python3-pip"
+  "pipx:pipx"
+  "GCC:gcc"
+  "G++:g++"
+  "make:make"
+  "build tools:build-essential"
+  "GDB:gdb"
+  "Node.js:nodejs"
+  "npm:npm"
+  "Go:golang-go"
+  "ShellCheck:shellcheck"
+  "shfmt:shfmt"
+  "tree:tree"
+  "unzip:unzip"
+  "zip:zip"
+  "less:less"
+  "man-db:man-db"
+  "ARP scan:arp-scan"
+  "SMB client:smbclient"
+  "LDAP utilities:ldap-utils"
+  "POSIX ACL inspection:acl"
+  "Linux capabilities inspection:libcap2-bin"
+)
+
+for item in "${OPTIONAL_LOGICAL_PACKAGES[@]}"; do
+  logical="${item%%:*}"
+  candidates="${item#*:}"
+  # shellcheck disable=SC2086
+  selected="$(resolve_optional "$logical" $candidates || true)"
+  [[ -z "$selected" ]] || PACKAGES+=("$selected")
+done
+
+BAT_PACKAGE="$(resolve_optional "bat file viewer" bat || true)"
+[[ -z "$BAT_PACKAGE" ]] || PACKAGES+=("$BAT_PACKAGE")
+
+log "Installing ${#PACKAGES[@]} APT packages..."
+sudo apt-get install -y --no-install-recommends "${PACKAGES[@]}"
+
+ZSH_BIN="$(command -v zsh || true)"
+[[ -n "$ZSH_BIN" && -x "$ZSH_BIN" ]] || die "Zsh was not installed successfully."
+ZSH_BIN="$(readlink -f "$ZSH_BIN")"
+
+# Oh My Zsh: never delete or replace an unknown pre-existing directory.
+if [[ -f "$OMZ_DIR/oh-my-zsh.sh" ]]; then
+  log "Oh My Zsh already exists; keeping it."
+elif [[ -e "$OMZ_DIR" ]]; then
+  if [[ -d "$OMZ_DIR" && -z "$(find "$OMZ_DIR" -mindepth 1 -maxdepth 1 -print -quit)" ]]; then
+    rmdir "$OMZ_DIR"
+  else
+    die "$OMZ_DIR exists but is not a valid Oh My Zsh installation. It was not changed."
+  fi
+fi
+if [[ ! -f "$OMZ_DIR/oh-my-zsh.sh" ]]; then
+  log "Installing Oh My Zsh..."
+  git clone --depth=1 https://github.com/ohmyzsh/ohmyzsh.git "$OMZ_DIR"
+fi
+
+mkdir -p "$CUSTOM_DIR/themes" "$CUSTOM_DIR/plugins" "$HOME_DIR/.local/bin"
+
+clone_plugin() {
+  local repo="$1" destination="$2"
+  if [[ -d "$destination/.git" ]]; then
+    log "Keeping existing Git checkout: ${destination##*/}"
+  elif [[ -e "$destination" ]]; then
+    die "$destination already exists and is not a Git checkout. It was preserved."
+  else
+    log "Cloning ${destination##*/}..."
+    git clone --depth=1 "$repo" "$destination"
+  fi
+}
+clone_plugin https://github.com/romkatv/powerlevel10k.git "$CUSTOM_DIR/themes/powerlevel10k"
+clone_plugin https://github.com/zsh-users/zsh-autosuggestions.git "$CUSTOM_DIR/plugins/zsh-autosuggestions"
+clone_plugin https://github.com/zsh-users/zsh-syntax-highlighting.git "$CUSTOM_DIR/plugins/zsh-syntax-highlighting"
+
+# Install Ruff and Pytest only through pipx. Never use sudo pip or modify
+# the distribution-managed Python environment (PEP 668 safe).
+export PATH="$HOME_DIR/.local/bin:$PATH"
+PYTHON_CLI_STATUS="skipped (pipx unavailable)"
+if command -v pipx >/dev/null 2>&1; then
+  pipx ensurepath >/dev/null 2>&1 || true
+  install_or_upgrade_pipx_app() {
+    local app="$1"
+    if pipx list --json 2>/dev/null | python3 -c \
+      'import json,sys; data=json.load(sys.stdin); sys.exit(0 if sys.argv[1] in data.get("venvs", {}) else 1)' "$app"; then
+      pipx upgrade "$app" || warn "Could not upgrade $app; existing pipx installation was retained."
+    else
+      pipx install "$app" || warn "Could not install $app through pipx."
+    fi
+  }
+  install_or_upgrade_pipx_app ruff
+  install_or_upgrade_pipx_app pytest
+  PYTHON_CLI_STATUS="pipx-managed (Ruff and Pytest attempted)"
+else
+  warn "pipx is unavailable. Ruff and Pytest were skipped; system Python was left untouched."
+fi
+
+mkdir -p "$PROJECTS_DIR"/{Bash,C,CPP,Go,JavaScript,Pentest-Tools,Python}
+if [[ ! -e "$PROJECTS_DIR/Python/.venv" ]]; then
+  python3 -m venv "$PROJECTS_DIR/Python/.venv"
+fi
+
+P10K_TMP="$(mktemp "$HOME_DIR/.p10k.zsh.tmp.XXXXXX")"
+cat > "$P10K_TMP" <<'P10K_CONFIG'
+# SecOps-Zsh Powerlevel10k configuration.
+typeset -g POWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD=true
+typeset -g POWERLEVEL9K_MODE=nerdfont-complete
+typeset -g POWERLEVEL9K_PROMPT_ADD_NEWLINE=false
+typeset -g POWERLEVEL9K_LEFT_PROMPT_ELEMENTS=(os_icon context dir vcs newline prompt_char)
+typeset -g POWERLEVEL9K_RIGHT_PROMPT_ELEMENTS=(status command_execution_time time)
+
+typeset -g POWERLEVEL9K_LEFT_SEGMENT_SEPARATOR=''
+typeset -g POWERLEVEL9K_RIGHT_SEGMENT_SEPARATOR=''
+typeset -g POWERLEVEL9K_LEFT_SUBSEGMENT_SEPARATOR='  '
+typeset -g POWERLEVEL9K_RIGHT_SUBSEGMENT_SEPARATOR='  '
+typeset -g POWERLEVEL9K_MULTILINE_FIRST_PROMPT_PREFIX='%F{cyan}╭─%f '
+typeset -g POWERLEVEL9K_MULTILINE_LAST_PROMPT_PREFIX='%F{green}╰─%f '
+typeset -g POWERLEVEL9K_MULTILINE_FIRST_PROMPT_SUFFIX=''
+typeset -g POWERLEVEL9K_MULTILINE_LAST_PROMPT_SUFFIX=''
+
+# Muted, readable palette (256-color terminal palette).
+typeset -g POWERLEVEL9K_OS_ICON_FOREGROUND=78
+typeset -g POWERLEVEL9K_OS_ICON_BACKGROUND=-1
+typeset -g POWERLEVEL9K_CONTEXT_TEMPLATE='%n@%m'
+# Username@host: vivid violet text, bold, with no background block.
+typeset -g POWERLEVEL9K_CONTEXT_DEFAULT_FOREGROUND=213
+typeset -g POWERLEVEL9K_CONTEXT_DEFAULT_BACKGROUND=-1
+typeset -g POWERLEVEL9K_CONTEXT_DEFAULT_BOLD=true
+# Root: strong red text, bold, with no background block.
+typeset -g POWERLEVEL9K_CONTEXT_ROOT_FOREGROUND=203
+typeset -g POWERLEVEL9K_CONTEXT_ROOT_BACKGROUND=-1
+typeset -g POWERLEVEL9K_CONTEXT_ROOT_BOLD=true
+typeset -g POWERLEVEL9K_DIR_FOREGROUND=75
+typeset -g POWERLEVEL9K_DIR_BACKGROUND=-1
+typeset -g POWERLEVEL9K_DIR_SHORTEN_LENGTH=3
+typeset -g POWERLEVEL9K_DIR_ANCHOR_BOLD=true
+typeset -g POWERLEVEL9K_VCS_FOREGROUND=221
+typeset -g POWERLEVEL9K_VCS_BACKGROUND=-1
+typeset -g POWERLEVEL9K_PROMPT_CHAR_OK_CONTENT='❯'
+typeset -g POWERLEVEL9K_PROMPT_CHAR_ERROR_CONTENT='❯'
+typeset -g POWERLEVEL9K_PROMPT_CHAR_OK_FOREGROUND=78
+typeset -g POWERLEVEL9K_PROMPT_CHAR_ERROR_FOREGROUND=203
+typeset -g POWERLEVEL9K_STATUS_OK_FOREGROUND=78
+typeset -g POWERLEVEL9K_STATUS_ERROR_FOREGROUND=203
+typeset -g POWERLEVEL9K_COMMAND_EXECUTION_TIME_THRESHOLD=2
+typeset -g POWERLEVEL9K_COMMAND_EXECUTION_TIME_PRECISION=1
+typeset -g POWERLEVEL9K_COMMAND_EXECUTION_TIME_FOREGROUND=221
+typeset -g POWERLEVEL9K_TIME_FORMAT='%D{%d-%m-%Y  %H:%M:%S}'
+typeset -g POWERLEVEL9K_TIME_FOREGROUND=16
+typeset -g POWERLEVEL9K_TIME_BACKGROUND=81
+typeset -g POWERLEVEL9K_TIME_BOLD=true
+P10K_CONFIG
+
+ZSHRC_TMP="$(mktemp "$HOME_DIR/.zshrc.tmp.XXXXXX")"
+cat > "$ZSHRC_TMP" <<'ZSH_CONFIG'
+# SecOps-Zsh managed configuration.
+export ZSH="$HOME/.oh-my-zsh"
+export PATH="$HOME/.local/bin:$PATH"
+export HISTFILE="$HOME/.zsh_history"
+export HISTSIZE=50000
+export SAVEHIST=50000
+export EDITOR="${EDITOR:-nano}"
+export VISUAL="${VISUAL:-nano}"
+
+POWERLEVEL9K_DISABLE_CONFIGURATION_WIZARD=true
+ZSH_THEME="powerlevel10k/powerlevel10k"
+plugins=(git zsh-autosuggestions zsh-syntax-highlighting)
+
+setopt HIST_IGNORE_DUPS HIST_IGNORE_SPACE SHARE_HISTORY AUTO_CD INTERACTIVE_COMMENTS EXTENDED_GLOB
+
+source "$ZSH/oh-my-zsh.sh"
+[[ -r "$HOME/.p10k.zsh" ]] && source "$HOME/.p10k.zsh"
+
+if (( $+commands[zoxide] )); then
+  eval "$(zoxide init zsh)"
+fi
+
+if (( $+commands[fzf] )); then
+  if fzf --zsh >/dev/null 2>&1; then
+    source <(fzf --zsh)
+  else
+    [[ -r /usr/share/doc/fzf/examples/key-bindings.zsh ]] && source /usr/share/doc/fzf/examples/key-bindings.zsh
+    [[ -r /usr/share/doc/fzf/examples/completion.zsh ]] && source /usr/share/doc/fzf/examples/completion.zsh
+    [[ -r /usr/share/fzf/key-bindings.zsh ]] && source /usr/share/fzf/key-bindings.zsh
+    [[ -r /usr/share/fzf/completion.zsh ]] && source /usr/share/fzf/completion.zsh
+  fi
+fi
+
+if (( $+commands[bat] )); then
+  alias bcat='bat --paging=never --style=numbers,changes,header'
+elif (( $+commands[batcat] )); then
+  alias bat='batcat'
+  alias bcat='batcat --paging=never --style=numbers,changes,header'
+fi
+
+alias ll='ls -lah --color=auto'
+alias la='ls -A --color=auto'
+alias l='ls -CF --color=auto'
+alias tree='tree -C'
+export LESS='-R'
+export MANPAGER='less -R'
+ZSH_CONFIG
+
+"$ZSH_BIN" -n "$ZSHRC_TMP"
+"$ZSH_BIN" -n "$P10K_TMP"
+# Install validated files atomically with private permissions. This also avoids
+# following a pre-existing destination symlink during redirection.
+chmod 600 -- "$ZSHRC_TMP" "$P10K_TMP"
+mv -f -- "$P10K_TMP" "$P10K"
+mv -f -- "$ZSHRC_TMP" "$ZSHRC"
+ZSHRC_TMP=""; P10K_TMP=""
+
+# Register the actual discovered Zsh binary, then set it as the login shell.
+if ! grep -Fxq "$ZSH_BIN" /etc/shells; then
+  printf '%s\n' "$ZSH_BIN" | sudo tee -a /etc/shells >/dev/null
+fi
+CURRENT_SHELL="$(getent passwd "$TARGET_USER" | cut -d: -f7 || true)"
+if [[ "$CURRENT_SHELL" != "$ZSH_BIN" ]]; then
+  sudo chsh -s "$ZSH_BIN" "$TARGET_USER"
+fi
+
+# Wave is optional and is only configured when both its helper and local
+# configuration directory exist. JSON is validated and atomically replaced.
+if command -v wsh >/dev/null 2>&1 && [[ -d "$WAVE_DIR" ]]; then
+  log "Wave detected: applying global defaults for non-overridden terminal blocks."
+  for file in "$WAVE_DIR/settings.json" "$WAVE_DIR/termthemes.json"; do
+    backup_file "$file"
+  done
+
+  python3 - "$WAVE_DIR" "$ZSH_BIN" <<'PY_WAVE'
+import json
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+root = Path(sys.argv[1])
+zsh_path = sys.argv[2]
+settings_path = root / "settings.json"
+themes_path = root / "termthemes.json"
+
+def load_object(path):
+    if not path.exists():
+        return {}
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise SystemExit(f"Refusing to modify invalid JSON file {path}: {exc}")
+    if not isinstance(value, dict):
+        raise SystemExit(f"Refusing to modify {path}: top-level JSON must be an object")
+    return value
+
+def atomic_json_write(path, value):
+    fd, temp_name = tempfile.mkstemp(prefix=path.name + ".", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            json.dump(value, stream, indent=2, ensure_ascii=False)
+            stream.write("\n")
+        os.replace(temp_name, path)
+    except Exception:
+        try:
+            os.unlink(temp_name)
+        except OSError:
+            pass
+        raise
+
+settings = load_object(settings_path)
+settings.update({
+    "term:localshellpath": zsh_path,
+    "term:theme": "secops-zsh",
+    "term:transparency": 0.45,
+    "term:fontsize": 14,
+    "term:cursor": "bar",
+    "term:cursorblink": True,
+})
+atomic_json_write(settings_path, settings)
+
+themes = load_object(themes_path)
+themes["secops-zsh"] = {
+    "display:name": "SecOps-Zsh",
+    "display:order": 1,
+    "black": "#151a22",
+    "red": "#e87983",
+    "green": "#8fcf9b",
+    "yellow": "#e6c77a",
+    "blue": "#83aee6",
+    "magenta": "#c49be8",
+    "cyan": "#79cbd0",
+    "white": "#d8dee9",
+    "brightBlack": "#697586",
+    "brightRed": "#f09a9f",
+    "brightGreen": "#a8ddb0",
+    "brightYellow": "#edd493",
+    "brightBlue": "#9bbce8",
+    "brightMagenta": "#d1b0ed",
+    "brightCyan": "#91d9dc",
+    "brightWhite": "#f4f6fa",
+    "gray": "#aab4c3",
+    "cmdtext": "#e5eaf1",
+    "foreground": "#d8dee9",
+    "background": "#1117228c",
+    "selectionBackground": "#34465f99",
+    "cursorAccent": "#111722",
+}
+atomic_json_write(themes_path, themes)
+print("Wave settings and SecOps-Zsh terminal theme saved.")
+PY_WAVE
+
+  # CLI application confirms each setting is supported by the installed Wave version.
+  wsh setconfig "term:localshellpath=$ZSH_BIN"
+  wsh setconfig "term:theme=secops-zsh"
+  wsh setconfig "term:transparency=0.45"
+  wsh setconfig "term:fontsize=14"
+  wsh setconfig "term:cursor=bar"
+  wsh setconfig "term:cursorblink=true"
+  log "Wave global terminal defaults saved. Existing block-level overrides may take precedence."
+else
+  log "Wave not detected; Wave-only preferences were skipped."
+fi
+
+log "Installation summary:"
+report_command() {
+  local cmd="$1" path=""
+  path="$(command -v "$cmd" 2>/dev/null || true)"
+  if [[ -z "$path" ]]; then
+    for candidate in "/usr/bin/$cmd" "/usr/sbin/$cmd" "/bin/$cmd" "/sbin/$cmd"; do
+      if [[ -x "$candidate" && ! -d "$candidate" ]]; then
+        path="$candidate"
+        break
+      fi
+    done
+  fi
+  if [[ -n "$path" ]]; then
+    printf '  [available] %-14s %s\n' "$cmd" "$path"
+  else
+    printf '  [not found] %-14s optional or unavailable\n' "$cmd"
+  fi
+}
+
+for cmd in zsh git curl wget fzf zoxide rg jq tmux btop htop nmap nc tcpdump dig whois traceroute ping openssl arp-scan smbclient ldapsearch getfacl getcap python3 pipx ruff pytest gcc g++ gdb node npm go shellcheck shfmt tree file xxd bat batcat; do
+  report_command "$cmd"
+done
+log "Process monitor selected: $PROCESS_MONITOR"
+log "Python CLI tools: $PYTHON_CLI_STATUS"
+log "Pentest baseline: nmap, nc, tcpdump, dig, whois, traceroute, ping, openssl"
+log "Project directories created under: $PROJECTS_DIR"
+log "Default login shell: $(getent passwd "$TARGET_USER" | cut -d: -f7)"
+log "Done. Close and reopen the terminal session."
+log "If Powerlevel10k icons appear as boxes, select an installed Nerd Font in your terminal."
+log "Starting read-only local security audit..."
+audit_main
