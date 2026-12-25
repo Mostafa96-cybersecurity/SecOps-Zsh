@@ -7,6 +7,7 @@ The project does not add machine-specific settings or personal profile data to t
 ## Features
 
 - Zsh configured as the user's default login shell.
+- The same Zsh, Oh My Zsh, Powerlevel10k, plugins, and lab shortcuts are configured independently for root; the installer backs up root startup files before replacing them and switches both login shells to Zsh after successful validation.
 - Oh My Zsh framework.
 - Powerlevel10k two-line prompt with a muted, high-contrast color palette and date/time display (DD-MM-YYYY HH:MM:SS) with bold dark text on a bright cyan-blue background.
 - Clear lab prompt: regular users use a violet identity, root uses a strong red identity, and active lab targets appear beside the account identity.
@@ -100,6 +101,16 @@ Preview and approve component updates:
 ```bash
 bash SecOps-Zsh.sh --update
 ```
+
+The installer also sets up an isolated root Zsh profile with the same layout and a red/bold root
+identity. Root uses its own root-owned copies of Oh My Zsh and plugins; it never sources the
+regular user's writable plugin files. It backs up existing `/root/.zshrc` and `/root/.p10k.zsh`,
+then changes root's login shell to Zsh only after syntax validation. The installer refuses
+symlinks, unexpected checkouts, and dirty plugin trees. The root login-shell change is automatic
+as requested. Root's login shell is changed before the regular user's; if the user's shell change
+fails, the installer attempts to restore root's prior shell and reports if manual rollback is
+needed. To roll back a completed installation, use the prior shell path printed in the installation
+output, for example `sudo chsh -s /bin/bash root`, and restore the printed configuration backups.
 
 After successful completion, close the terminal session and open a new one. If the current terminal application keeps launching Bash, configure that terminal application's local shell path to the installed Zsh binary. Wave users have this setting configured automatically when Wave detection succeeds.
 
