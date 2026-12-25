@@ -113,25 +113,37 @@ audit_has_group_other_write() {
 # Other-execute is direct exposure; group-execute counts only if another
 # account is actually a member of that group. Named ACLs are REVIEW-only.
 audit_parent_access() {
-  local target="$1" parent mode n owner_uid group_gid acl
+  local target="$1" parent mode n owner_uid group_gid acl saw_acl=0 traversable
   parent="$(dirname -- "$target")"
   while [[ "$parent" != / && -n "$parent" ]]; do
     mode="$(audit_mode "$parent")" || return 2
     n=$((8#$mode))
     owner_uid="$(stat -Lc '%u' -- "$parent" 2>/dev/null)" || return 2
     group_gid="$(stat -Lc '%g' -- "$parent" 2>/dev/null)" || return 2
-    if (( owner_uid != 0 && owner_uid != EUID && (n & 0100) != 0 )); then return 0; fi
-    if (( (n & 0001) != 0 )); then return 0; fi
-    if (( (n & 0010) != 0 )); then
-      audit_group_has_other_member "$group_gid" && return 0
+    traversable=0
+    if (( owner_uid != 0 && owner_uid != EUID && (n & 0100) != 0 )); then
+      traversable=1
+    elif (( (n & 0001) != 0 )); then
+      traversable=1
+    elif (( (n & 0010) != 0 )) && audit_group_has_other_member "$group_gid"; then
+      traversable=1
     fi
-    if command -v getfacl >/dev/null 2>&1; then
-      acl="$(getfacl -cp -- "$parent" 2>/dev/null || true)"
-      if grep -Eq '^(user|group):[^:]+:' <<< "$acl"; then return 2; fi
+    if (( traversable == 0 )); then
+      if command -v getfacl >/dev/null 2>&1; then
+        acl="$(getfacl -cp -- "$parent" 2>/dev/null || true)"
+        if grep -Eq '^(user|group):[^:]+:' <<< "$acl"; then
+          saw_acl=1
+        else
+          return 1
+        fi
+      else
+        return 1
+      fi
     fi
     parent="$(dirname -- "$parent")"
   done
-  return 1
+  (( saw_acl == 1 )) && return 2
+  return 0
 }
 
 audit_system_file() {
@@ -146,11 +158,14 @@ audit_system_file() {
   owner="$(audit_owner "$f" || printf unknown)"
   group="$(audit_group "$f" || printf unknown)"
   mode="$(audit_mode "$f" || printf unknown)"
-  if [[ "$mode" == unknown || "$owner" != "$expected_owner" ]] ||
-     (( (8#$mode & ~8#$expected_mode) != 0 )) ||
-     { [[ "$group" != "$expected_group" ]] && (( (8#$mode & 070) != 0 )); }; then
+  if [[ "$mode" == unknown ]]; then
+    audit_review "Protected system file permissions could not be read: $f (actual=$owner:$group $mode; expected=$expected_owner:$expected_group $expected_mode)." \
+      "Inspect permissions with elevated privileges (sudo stat -- '$f') and restore the package-managed baseline ($expected_owner:$expected_group $expected_mode) only if altered."
+  elif [[ "$owner" != "$expected_owner" ]] ||
+       (( (8#$mode & ~8#$expected_mode) != 0 )) ||
+       { [[ "$group" != "$expected_group" ]] && (( (8#$mode & 070) != 0 )); }; then
     audit_issue "Protected system file differs from the security baseline: $f (actual=$owner:$group $mode; expected=$expected_owner:$expected_group $expected_mode)." \
-      "After confirming this is the standard package-managed file, run: sudo chown $expected_owner:$expected_group -- '$f' && sudo chmod $(printf '%o' $((8#${mode/unknown/0} & 8#$expected_mode))) -- '$f'"
+      "After confirming this is the standard package-managed file, run: sudo chown $expected_owner:$expected_group -- '$f' && sudo chmod $(printf '%o' $((8#$mode & 8#$expected_mode))) -- '$f'"
   else
     audit_pass "Protected system file matches its expected owner/group/mode: $f ($expected_owner:$expected_group $expected_mode)."
   fi
@@ -525,7 +540,7 @@ fix_permissions_main() {
         targets+=("$path|root|root|$mode")
         ((changes+=1))
       fi
-    done < <(find /etc/sudoers.d -mindepth 1 -maxdepth 1 -type f -print0 2>/dev/null)
+    done < <(find /etc/sudoers.d -mindepth 1 -maxdepth 1 \( -type f -o -type l \) -print0 2>/dev/null)
   fi
 
   # SSH host keys/config: known vendor defaults only; refuse symlinks.
@@ -632,6 +647,7 @@ fix_permissions_main() {
 }
 
 package_audit_main() {
+  AUDIT_ISSUES=0; AUDIT_WARNINGS=0; AUDIT_CHECKS=0
   [[ "$EUID" -ne 0 ]] || die "Run --audit-packages as the target account, not with sudo."
   printf '\n============================================================\n'
   printf ' SecOps-Zsh | INSTALLED PACKAGE SECURITY AND UPDATE AUDIT\n'
@@ -691,7 +707,7 @@ package_audit_main() {
     printf '\nDebian Security Tracker vulnerability results:\n'
     if debsecan_output="$(debsecan --format detail 2>&1)"; then
       if [[ -n "$debsecan_output" ]]; then
-        audit_review "Debsecan returned Debian Security Tracker results. Review each CVE and package status below; this is not a complete security guarantee."
+        audit_review "Debsecan returned Debian Security Tracker results. Review each CVE and package status below; this is not a complete security guarantee." "Check fixed package versions with apt-cache policy and apply verified security updates via --update."
         printf '%s\n' "$debsecan_output" | sed -n '1,100p'
       else
         audit_info "Debsecan returned no advisory text. This does not guarantee that the host is vulnerability-free."
@@ -710,7 +726,7 @@ package_audit_main() {
   while IFS= read -r source; do
     [[ -n "$source" ]] || continue
     if grep -Eiq '^[[:space:]]*(deb|deb-src|types:)[[:space:]]+[^#]*http://' <<< "$source" ||
-       grep -Eiq '^[[:space:]]*URIs:[[:space:]]*http://' <<< "$source"; then
+       grep -Eiq '^[[:space:]]*URIs:[[:space:]]+[^#]*http://' <<< "$source"; then
       suspicious_source=1
       source_redacted="$(sed -E 's#(https?://)[^/@[:space:]]+(:[^/@[:space:]]*)?@#\1[REDACTED]@#Ig' <<< "$source")"
       audit_review "APT source uses plaintext HTTP: $source_redacted. APT package signatures still provide integrity verification, but repository metadata is exposed in transit." "Prefer the vendor HTTPS repository when available and keep distribution signing-key verification enabled."
@@ -785,7 +801,7 @@ WITH_ROOT=0
 if [[ "${1:-}" == "--with-root" ]]; then WITH_ROOT=1; shift; fi
 
 if [[ "${1:-}" == "--audit" ]]; then
-  [[ "$#" -eq 1 ]] || die "Usage: $0 [--audit|--fix-permissions]"
+  [[ "$#" -eq 1 ]] || die "Usage: $0 [--audit|--audit-packages|--fix-permissions|--update]"
   audit_main
   exit 0
 elif [[ "${1:-}" == "--audit-packages" ]]; then
@@ -828,7 +844,7 @@ case "$OS_ID" in
   *)
     case " ${ID_LIKE:-} " in
       *" debian "*) warn "Debian-derived OS '$OS_ID' detected; support is best-effort, not officially tested." ;;
-      *) die "Unsupported OS: ${PRETTY_NAME:-$OS_ID}. Supported: Parrot OS, Debian, Ubuntu." ;;
+      *) die "Unsupported OS: ${PRETTY_NAME:-$OS_ID}. Supported: Parrot OS, Kali Linux, Debian, Ubuntu." ;;
     esac
     ;;
 esac
@@ -1306,7 +1322,7 @@ lab-log() {
     log="$LAB_SESSION_DIR/logs/commands-${stamp}-$(printf '%02d' "$sequence").txt"
     (( sequence++ ))
   done
-  fc -lnL ${LAB_HIST_START:-$HISTCMD} 2>/dev/null | grep -v '^lab-' > "$log"
+  fc -lnL ${LAB_HIST_START:-$HISTCMD} 2>/dev/null | grep -v '^lab-' >| "$log"
   printf 'Review the log before sharing: commands may contain secrets.\n'
   chmod 600 "$log"
   printf 'Saved command history: %s\n' "$log"
@@ -1416,9 +1432,12 @@ if ! grep -Fxq "$ZSH_BIN" /etc/shells; then
   printf '%s\n' "$ZSH_BIN" | sudo tee -a /etc/shells >/dev/null
 fi
 CURRENT_SHELL="$(getent passwd "$TARGET_USER" | cut -d: -f7 || true)"
-ROOT_CURRENT_SHELL="$(getent passwd root | cut -d: -f7 || true)"
-if [[ -z "$ROOT_CURRENT_SHELL" ]]; then
-  die "Could not determine root's current login shell."
+ROOT_CURRENT_SHELL=""
+if (( WITH_ROOT )); then
+  ROOT_CURRENT_SHELL="$(getent passwd root | cut -d: -f7 || true)"
+  if [[ -z "$ROOT_CURRENT_SHELL" ]]; then
+    die "Could not determine root's current login shell."
+  fi
 fi
 
 ROOT_SHELL_CHANGED=0
