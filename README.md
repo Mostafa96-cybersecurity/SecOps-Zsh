@@ -15,7 +15,7 @@
 ## 📑 Table of Contents
 
  1. [Overview & Design Philosophy](#-overview--design-philosophy)
- 2. [Demo & Screenshots](#-demo--screenshots)
+ 2. [Terminal Demo](#-terminal-demo)
  3. [Core Features](#-core-features)
  4. [Supported Operating Systems](#-supported-operating-systems)
  5. [Quick Start](#-quick-start)
@@ -65,13 +65,9 @@ Unlike typical dotfile installers that pipe remote scripts directly into a shell
 
 ---
 
-## 📸 Demo & Screenshots
+## 💻 Terminal Demo
 
-*(Live terminal mockups using generic RFC 5737 documentation IPs. Upload your sanitized screenshots inside an `assets/` folder in your repository to display them here.)*
-
-### Screenshots Preview
-
-<!-- Uncomment these lines once you add your screenshots to the assets/ directory --> <!-- ![SecOps-Zsh Main Prompt](assets/demo-prompt.png) ![SecOps-Zsh Security Audit](assets/demo-audit.png) ![SecOps-Zsh Lab Session](assets/demo-lab.png) -->
+*(Live terminal mockups using generic RFC 5737 documentation IPs.)*
 
 ### 1. Active Engagement Prompt (VPN + Target + Smart Egress Route)
 
