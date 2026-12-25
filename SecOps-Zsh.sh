@@ -71,6 +71,7 @@ audit_find_command() {
   for candidate in "/usr/sbin/$name" "/sbin/$name" "/usr/bin/$name" "/bin/$name"; do
     if [[ -x "$candidate" && ! -d "$candidate" ]]; then printf '%s\n' "$candidate"; return 0; fi
   done
+
   return 1
 }
 
@@ -616,19 +617,179 @@ fix_permissions_main() {
   fi
 }
 
+package_audit_main() {
+  [[ "$EUID" -ne 0 ]] || die "Run --audit-packages as the target account, not with sudo."
+  printf '\n============================================================\n'
+  printf ' SecOps-Zsh | INSTALLED PACKAGE SECURITY AND UPDATE AUDIT\n'
+  printf '============================================================\n'
+  printf 'Account: %s | Host: %s | Time: %s\n\n' \
+    "$(id -un)" "$(hostname 2>/dev/null || printf unknown)" "$(date '+%d-%m-%Y %H:%M:%S')"
+
+  command -v dpkg >/dev/null 2>&1 || die "dpkg is required for package auditing."
+  command -v apt >/dev/null 2>&1 || die "apt is required for package auditing."
+
+  local installed upgradable suspicious_source=0 apt_query_failed=0 apt_output apt_rc
+  installed="$(dpkg-query -W -f '${binary:Package}\n' 2>/dev/null | wc -l)"
+  if apt_output="$(apt list --upgradable 2>/dev/null)"; then
+    upgradable="$(printf '%s\n' "$apt_output" | awk 'NR>1 && $1 != "" {count++} END {print count+0}')"
+  else
+    apt_rc=$?
+    upgradable="unknown"
+    apt_query_failed=1
+    AUDIT_WARNINGS=$((AUDIT_WARNINGS + 1))
+    printf '%s[REVIEW]%s APT could not complete the upgradable-package query (exit=%s).%s\n' "$YELLOW" "$RESET" "$apt_rc" "$RESET"
+    printf '%s         Suggested action: Refresh with sudo apt-get update and verify repository configuration.%s\n' "$RED_SOFT" "$RESET"
+  fi
+  printf 'Installed dpkg packages: %s\n' "$installed"
+  printf 'Upgradable packages: %s\n\n' "$upgradable"
+
+  if (( apt_query_failed == 1)); then
+    audit_info "The package upgrade count is unknown because APT could not complete the query."
+  elif (( upgradable > 0)); then
+    audit_review "System package updates are available." "Run 'bash SecOps-Zsh.sh --update' and review the update preview before applying changes."
+    apt list --upgradable 2>/dev/null | sed -n '1,60p'
+  else
+    audit_pass "No package upgrades are reported by apt."
+  fi
+
+  if command -v debsums >/dev/null 2>&1; then
+    printf '\nPackage file-integrity verification (debsums):\n'
+    local debsums_output
+    if debsums_output="$(debsums -c 2>&1)"; then
+      audit_pass "Debsums verification reported no altered installed package files."
+    else
+      AUDIT_WARNINGS=$((AUDIT_WARNINGS + 1))
+      printf '%s[REVIEW]%s debsums reported package-file differences or unreadable files.%s\n' "$YELLOW" "$RESET" "$RESET"
+      printf '%s         Suggested action: Inspect the exact package ownership and verify why each file differs before replacing it.%s\n' "$RED_SOFT" "$RESET"
+      printf '%s\n' "$debsums_output" | sed -n '1,80p'
+    fi
+  else
+    audit_info "debsums is not installed; package-file integrity verification was not performed."
+  fi
+
+  local package_os_id=unknown debsecan_output
+  if [[ -r /etc/os-release ]]; then
+    # shellcheck disable=SC1091
+    . /etc/os-release
+    package_os_id="${ID:-unknown}"
+  fi
+  if [[ "$package_os_id" == debian ]] && command -v debsecan >/dev/null 2>&1; then
+    printf '\nDebian Security Tracker vulnerability results:\n'
+    if debsecan_output="$(debsecan --format detail 2>&1)"; then
+      if [[ -n "$debsecan_output" ]]; then
+        audit_review "Debsecan returned Debian Security Tracker results. Review each CVE and package status below; this is not a complete security guarantee."
+        printf '%s\n' "$debsecan_output" | sed -n '1,100p'
+      else
+        audit_info "Debsecan returned no advisory text. This does not guarantee that the host is vulnerability-free."
+      fi
+    else
+      AUDIT_WARNINGS=$((AUDIT_WARNINGS + 1))
+      printf '%s[REVIEW]%s Debsecan could not complete its advisory query.%s\n' "$YELLOW" "$RESET" "$RESET"
+      printf '%s\n' "$debsecan_output" | sed -n '1,60p'
+    fi
+  else
+    audit_info "Debian CVE matching was not run (requires Debian and debsecan). Other distributions need their vendor-specific security advisory tooling."
+  fi
+
+  local source source_redacted
+  printf '\nAPT source transport review:\n'
+  while IFS= read -r source; do
+    [[ -n "$source" ]] || continue
+    if grep -Eiq '^[[:space:]]*(deb|deb-src|types:)[[:space:]]+[^#]*http://' <<< "$source" ||
+       grep -Eiq '^[[:space:]]*URIs:[[:space:]]*http://' <<< "$source"; then
+      suspicious_source=1
+      source_redacted="$(sed -E 's#(https?://)[^/@[:space:]]+(:[^/@[:space:]]*)?@#\1[REDACTED]@#Ig' <<< "$source")"
+      audit_review "APT source uses plaintext HTTP: $source_redacted. APT package signatures still provide integrity verification, but repository metadata is exposed in transit." "Prefer the vendor HTTPS repository when available and keep distribution signing-key verification enabled."
+    fi
+  done < <({ cat /etc/apt/sources.list 2>/dev/null || true; find /etc/apt/sources.list.d -maxdepth 1 -type f -print0 2>/dev/null | xargs -0 -r cat 2>/dev/null || true; })
+  if (( suspicious_source == 0)); then
+    audit_pass "No plaintext HTTP APT source was found in the reviewed source files."
+  fi
+
+  local suid_count=0 cap_count=0
+  while IFS= read -r -d '' _; do suid_count=$((suid_count + 1)); done \
+    < <(find /usr/bin /usr/sbin /bin /sbin -xdev -type f -perm /6000 -print0 2>/dev/null)
+  if command -v getcap >/dev/null 2>&1; then
+    cap_count="$(getcap -r /usr/bin /usr/sbin /bin /sbin 2>/dev/null | wc -l)"
+  fi
+  audit_info "Standard executable directories contain $suid_count SUID/SGID file(s); $cap_count file(s) have Linux capabilities."
+  audit_info "This package audit reports available vendor advisories when supported, plus update and package-integrity signals. It cannot prove that a package or host is vulnerability-free."
+
+  printf '\nPackage audit summary: high-risk=%s review=%s checks=%s\n' \
+    "$AUDIT_ISSUES" "$AUDIT_WARNINGS" "$AUDIT_CHECKS"
+  printf 'No package changes or upgrades were applied.\n'
+}
+
+update_components_main() {
+  [[ "$EUID" -ne 0 ]] || die "Run --update as the target account, not with sudo."
+  command -v sudo >/dev/null 2>&1 || die "sudo is required for component updates."
+  command -v apt-get >/dev/null 2>&1 || die "APT is required for component updates."
+
+  printf '\n============================================================\n'
+  printf ' SecOps-Zsh | COMPONENT UPDATE\n'
+  printf '============================================================\n'
+  printf 'This operation previews and optionally applies:\n'
+  printf '  1. APT package index refresh and package upgrades\n'
+  printf '  2. reapply reviewed pinned versions of Ruff and Pytest, if already installed\n\n'
+  printf 'Pinned Oh My Zsh, Powerlevel10k, and Zsh plugin checkouts are intentionally\n'
+  printf 'not silently replaced; install a newly reviewed SecOps-Zsh release to change pins.\n'
+
+  sudo -v
+  printf '\nRefreshing APT package indexes...\n'
+  sudo apt-get update
+
+  printf '\nAPT upgrade preview:\n'
+  apt-get --simulate --with-new-pkgs upgrade
+
+  printf '\nApply the displayed APT upgrades and reapply the reviewed pipx pins? [y/N] '
+  local answer
+  read -r answer
+  [[ "$answer" =~ ^([yY]|[yY][eE][sS])$ ]] || { log "No updates applied."; return 0; }
+
+  sudo apt-get upgrade --with-new-pkgs -y
+
+  if command -v pipx >/dev/null 2>&1; then
+    local app_spec app version
+    for app_spec in "ruff:0.17.8" "pytest:9.2.0"; do
+      app="${app_spec%%:*}"
+      version="${app_spec#*:}"
+      if pipx list --json 2>/dev/null | python3 -c \
+        'import json,sys; data=json.load(sys.stdin); sys.exit(0 if sys.argv[1] in data.get("venvs", {}) else 1)' "$app"; then
+        pipx install --force "$app==$version" || warn "Could not install reviewed $app version $version."
+      else
+        warn "pipx component is not installed and was not added: $app"
+      fi
+    done
+  else
+    warn "pipx is unavailable; Ruff and Pytest were not upgraded."
+  fi
+
+  printf '\nUpdate pass completed. Run with --audit-packages and --audit afterward.\n'
+}
+
 if [[ "${1:-}" == "--audit" ]]; then
   [[ "$#" -eq 1 ]] || die "Usage: $0 [--audit|--fix-permissions]"
   audit_main
   exit 0
+elif [[ "${1:-}" == "--audit-packages" ]]; then
+  [[ "$#" -eq 1 ]] || die "Usage: $0 --audit-packages"
+  package_audit_main
+  exit $?
+elif [[ "${1:-}" == "--update" ]]; then
+  [[ "$#" -eq 1 ]] || die "Usage: $0 --update"
+  update_components_main
+  exit $?
 elif [[ "${1:-}" == "--fix-permissions" || "${1:-}" == "--fix-permission" ]]; then
   [[ "$#" -eq 1 ]] || die "Usage: $0 --fix-permissions"
   fix_permissions_main
   exit $?
 elif [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
-  printf 'Usage: %s [--audit|--fix-permissions]\n' "$0"
+  printf 'Usage: %s [--audit|--audit-packages|--fix-permissions|--update]\n' "$0"
   printf '  no option       Install/configure SecOps-Zsh, then run the local security audit.\n'
   printf '  --audit         Run only the read-only local security audit; no installation or changes.\n'
+  printf '  --audit-packages Read-only installed-package update and integrity audit.\n'
   printf '  --fix-permissions (or --fix-permission) Preview and optionally repair allowlisted risky system/config file permissions and secure managed Zsh configs.\n'
+  printf '  --update        Preview APT upgrades and reapply reviewed pins for installed pipx components.\n'
   exit 0
 elif [[ "$#" -gt 0 ]]; then
   die "Unknown option: $1 (use --help)"
@@ -787,6 +948,7 @@ OPTIONAL_LOGICAL_PACKAGES=(
   "LDAP utilities:ldap-utils"
   "POSIX ACL inspection:acl"
   "Linux capabilities inspection:libcap2-bin"
+  "Package file integrity checker:debsums"
 )
 
 for item in "${OPTIONAL_LOGICAL_PACKAGES[@]}"; do
@@ -796,6 +958,11 @@ for item in "${OPTIONAL_LOGICAL_PACKAGES[@]}"; do
   selected="$(resolve_optional "$logical" $candidates || true)"
   [[ -z "$selected" ]] || PACKAGES+=("$selected")
 done
+
+if [[ "$OS_ID" == debian ]]; then
+DEBSECAN_PACKAGE="$(resolve_optional "Debian security tracker scanner" debsecan || true)"
+[[ -z "$DEBSECAN_PACKAGE" ]] || PACKAGES+=("$DEBSECAN_PACKAGE")
+fi
 
 BAT_PACKAGE="$(resolve_optional "bat file viewer" bat || true)"
 [[ -z "$BAT_PACKAGE" ]] || PACKAGES+=("$BAT_PACKAGE")

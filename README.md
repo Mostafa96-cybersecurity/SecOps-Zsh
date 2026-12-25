@@ -46,6 +46,24 @@ The installer requires `apt-get`, `apt-cache`, `sudo`, Python 3, and a working A
 
 ## Installation
 
+### Copy-and-paste quick start
+
+Run these commands from a regular account, not from `sudo` or a root shell:
+
+```bash
+sudo apt-get update
+sudo apt-get install -y sudo ca-certificates git python3 zsh
+git clone https://github.com/Mostafa96-cybersecurity/SecOps-Zsh.git
+cd SecOps-Zsh
+bash SecOps-Zsh.sh
+```
+
+Close the terminal and open a new session after installation. If the terminal still opens Bash,
+set Zsh as that terminal application's local shell or run `chsh -s "$(command -v zsh)"`.
+
+The installer must be run as the account that will use Zsh. Do not start it with `sudo`.
+It asks for sudo authentication itself and refuses root.
+
 Clone the repository:
 
 ```bash
@@ -69,6 +87,18 @@ Run the read-only security audit later without reinstalling:
 
 ```bash
 bash SecOps-Zsh.sh --audit
+```
+
+Audit installed packages for available updates and package integrity signals:
+
+```bash
+bash SecOps-Zsh.sh --audit-packages
+```
+
+Preview and approve component updates:
+
+```bash
+bash SecOps-Zsh.sh --update
 ```
 
 After successful completion, close the terminal session and open a new one. If the current terminal application keeps launching Bash, configure that terminal application's local shell path to the installed Zsh binary. Wave users have this setting configured automatically when Wave detection succeeds.
@@ -239,6 +269,24 @@ bash SecOps-Zsh.sh --audit
 ```
 
 `--audit` is read-only. It checks critical account/sudo/loader file ownership and write permissions; sudoers syntax when `visudo` can run non-interactively; Docker/LXD/disk group exposure; standard Docker and Podman socket ownership and effective write access; home and shell-startup permissions; duplicate PATH entries and writable PATH directories; world-writable directories in selected system paths; SUID/SGID executables in standard executable directories; Linux file capabilities; cron/systemd/PAM/profile startup file permissions (including Debian's user-owned 0600 crontab spool files); and visible `NOPASSWD` sudo rules.
+
+### Installed-package audit
+
+```bash
+bash SecOps-Zsh.sh --audit-packages
+```
+
+This read-only report lists installed package count, available APT upgrades, package-file integrity differences when `debsums` is available, plaintext HTTP APT sources, SUID/SGID counts, and Linux capabilities. On Debian, when `debsecan` is available, it also prints Debian Security Tracker advisory results for installed packages. It does not claim that a clean result proves packages are vulnerability-free.
+
+Interpret `REVIEW` as a signal to investigate, not proof of compromise. APT upgrades can include security fixes, but an installed package without an available upgrade is not thereby proven free of known or unknown vulnerabilities. Package-file checksums can reveal some changes but do not prove a system is uncompromised. CVE matching is only integrated for Debian via `debsecan`; Kali, Parrot, and Ubuntu require their own vendor advisory tooling and are not CVE-scanned by this command.
+
+### Component updates
+
+```bash
+bash SecOps-Zsh.sh --update
+```
+
+The update mode refreshes APT indexes, prints an upgrade simulation, asks for explicit approval, and then upgrades APT packages. It also reapplies the reviewed pinned versions of `ruff` and `pytest` if they are already installed. Oh My Zsh, Powerlevel10k, Zsh plugins, Ruff, and Pytest do not silently move to mutable upstream versions; future SecOps-Zsh releases review and advance those pins explicitly.
 
 A writable PATH directory is classified as high risk only when another account can plausibly traverse its parent path. Private parent directories such as a mode-`0700` home directory prevent other accounts from reaching the child directory. If named ACL entries make reachability uncertain, the audit reports a review item rather than claiming a confirmed exposure. Docker access is evaluated against the live standard socket, not group membership alone. Podman sockets are evaluated separately; a user-scoped rootless socket is not treated as root-daemon access.
 
