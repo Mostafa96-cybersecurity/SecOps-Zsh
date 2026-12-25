@@ -1177,7 +1177,7 @@ prompt_vpn_ip() {
   for iface in tun0 tap0 wg0 ppp0; do
     ip="$(ip -4 addr show dev "$iface" 2>/dev/null | awk '/inet / {print $2; exit}' | cut -d/ -f1)"
     if [[ -n "$ip" ]]; then
-      p10k segment -f 45 -b none -t " ${ip}"
+      p10k segment -f 45 -t "⇄ ${ip}"
       return
     fi
   done
@@ -1186,7 +1186,7 @@ prompt_vpn_ip() {
 # Custom Powerlevel10k segment: active target set via settarget
 prompt_target() {
   if [[ -n "${TARGET:-}" ]]; then
-    p10k segment -f 203 -b none -t "什 ${TARGET}"
+    p10k segment -f 203 -t "◎ ${TARGET}"
   fi
 }
 
@@ -1212,28 +1212,30 @@ typeset -g POWERLEVEL9K_MULTILINE_LAST_PROMPT_SUFFIX=''
 # Muted, readable palette (256-color terminal palette).
 typeset -g POWERLEVEL9K_BACKGROUND=
 typeset -g POWERLEVEL9K_OS_ICON_FOREGROUND=78
-typeset -g POWERLEVEL9K_OS_ICON_BACKGROUND=none
+typeset -g POWERLEVEL9K_OS_ICON_BACKGROUND=
 typeset -g POWERLEVEL9K_CONTEXT_TEMPLATE='%n@%m'
+typeset -g POWERLEVEL9K_CONTEXT_BACKGROUND=
 # User@host: vivid violet text, bold, with no background block.
 typeset -g POWERLEVEL9K_CONTEXT_DEFAULT_FOREGROUND=213
-typeset -g POWERLEVEL9K_CONTEXT_DEFAULT_BACKGROUND=none
+typeset -g POWERLEVEL9K_CONTEXT_DEFAULT_BACKGROUND=
 typeset -g POWERLEVEL9K_CONTEXT_DEFAULT_BOLD=true
 # Root: strong red text, bold, with no background block.
 typeset -g POWERLEVEL9K_CONTEXT_ROOT_FOREGROUND=203
-typeset -g POWERLEVEL9K_CONTEXT_ROOT_BACKGROUND=none
+typeset -g POWERLEVEL9K_CONTEXT_ROOT_BACKGROUND=
 typeset -g POWERLEVEL9K_CONTEXT_ROOT_BOLD=true
 typeset -g POWERLEVEL9K_DIR_FOREGROUND=75
-typeset -g POWERLEVEL9K_DIR_BACKGROUND=none
+typeset -g POWERLEVEL9K_DIR_BACKGROUND=
 typeset -g POWERLEVEL9K_DIR_SHORTEN_LENGTH=3
 typeset -g POWERLEVEL9K_DIR_ANCHOR_BOLD=true
 typeset -g POWERLEVEL9K_VCS_FOREGROUND=221
-typeset -g POWERLEVEL9K_VCS_BACKGROUND=none
+typeset -g POWERLEVEL9K_VCS_BACKGROUND=
 typeset -g POWERLEVEL9K_PROMPT_CHAR_OK_CONTENT='❯'
 typeset -g POWERLEVEL9K_PROMPT_CHAR_ERROR_CONTENT='❯'
 typeset -g POWERLEVEL9K_PROMPT_CHAR_OK_FOREGROUND=78
 typeset -g POWERLEVEL9K_PROMPT_CHAR_ERROR_FOREGROUND=203
-typeset -g POWERLEVEL9K_PROMPT_CHAR_OK_BACKGROUND=none
-typeset -g POWERLEVEL9K_PROMPT_CHAR_ERROR_BACKGROUND=none
+typeset -g POWERLEVEL9K_PROMPT_CHAR_BACKGROUND=
+typeset -g POWERLEVEL9K_PROMPT_CHAR_OK_BACKGROUND=
+typeset -g POWERLEVEL9K_PROMPT_CHAR_ERROR_BACKGROUND=
 typeset -g POWERLEVEL9K_STATUS_OK_FOREGROUND=78
 typeset -g POWERLEVEL9K_STATUS_ERROR_FOREGROUND=203
 typeset -g POWERLEVEL9K_COMMAND_EXECUTION_TIME_THRESHOLD=2
@@ -1404,8 +1406,10 @@ vpnip() {
 }
 
 settarget() {
-  if [[ -z "${1:-}" ]]; then
+  if [[ -z "${1:-}" || "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
     printf 'Usage: settarget <ip-or-host>\n'
+    printf 'Clear with: cleartarget\n'
+    [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]] && return 0
     return 2
   fi
   export TARGET="$1"
@@ -1458,6 +1462,7 @@ chmod 600 -- "$ZSHRC_TMP" "$P10K_TMP"
 mv -f -- "$P10K_TMP" "$P10K"
 mv -f -- "$ZSHRC_TMP" "$ZSHRC"
 ZSHRC_TMP=""; P10K_TMP=""
+rm -rf -- "$HOME_DIR"/.cache/p10k-* "$HOME_DIR"/.cache/p10k-dump-* 2>/dev/null || true
 
 if (( WITH_ROOT )); then
 # Install the same managed Zsh setup into root's private home after safe
