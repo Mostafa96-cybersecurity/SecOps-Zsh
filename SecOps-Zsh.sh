@@ -146,9 +146,11 @@ audit_system_file() {
   owner="$(audit_owner "$f" || printf unknown)"
   group="$(audit_group "$f" || printf unknown)"
   mode="$(audit_mode "$f" || printf unknown)"
-  if [[ "$owner" != "$expected_owner" || "$group" != "$expected_group" || "$mode" != "$expected_mode" ]]; then
+  if [[ "$mode" == unknown || "$owner" != "$expected_owner" ]] ||
+     (( (8#$mode & ~8#$expected_mode) != 0 )) ||
+     { [[ "$group" != "$expected_group" ]] && (( (8#$mode & 070) != 0 )); }; then
     audit_issue "Protected system file differs from the security baseline: $f (actual=$owner:$group $mode; expected=$expected_owner:$expected_group $expected_mode)." \
-      "After confirming this is the standard package-managed file, run: sudo chown $expected_owner:$expected_group -- '$f' && sudo chmod $expected_mode -- '$f'"
+      "After confirming this is the standard package-managed file, run: sudo chown $expected_owner:$expected_group -- '$f' && sudo chmod $(printf '%o' $((8#${mode/unknown/0} & 8#$expected_mode))) -- '$f'"
   else
     audit_pass "Protected system file matches its expected owner/group/mode: $f ($expected_owner:$expected_group $expected_mode)."
   fi
@@ -484,6 +486,8 @@ fix_permissions_main() {
   )
   local spec path owner group mode current_owner current_group current_mode
   local changes=0 skipped=0
+  # Target = current AND baseline: permissions are only ever removed.
+  tighten() { printf '%o' $((8#$1 & 8#$2)); }
   local -a targets=()
 
   for spec in "${system_specs[@]}"; do
@@ -497,6 +501,8 @@ fix_permissions_main() {
     current_owner="$(stat -c '%U' -- "$path" 2>/dev/null || printf unknown)"
     current_group="$(stat -c '%G' -- "$path" 2>/dev/null || printf unknown)"
     current_mode="$(stat -c '%a' -- "$path" 2>/dev/null || printf unknown)"
+    [[ "$current_mode" != unknown ]] || { warn "SKIP unreadable: $path"; continue; }
+    mode="$(tighten "$current_mode" "$mode")"; spec="$path|$owner|$group|$mode"
     if [[ "$current_owner:$current_group:$current_mode" != "$owner:$group:$mode" ]]; then
       printf '  [FIX] %-28s %s:%s %s  ->  %s:%s %s\n' "$path" "$current_owner" "$current_group" "$current_mode" "$owner" "$group" "$mode"
       targets+=("$spec")
@@ -512,9 +518,11 @@ fix_permissions_main() {
       current_owner="$(stat -c '%U' -- "$path" 2>/dev/null || printf unknown)"
       current_group="$(stat -c '%G' -- "$path" 2>/dev/null || printf unknown)"
       current_mode="$(stat -c '%a' -- "$path" 2>/dev/null || printf unknown)"
-      if [[ "$current_owner:$current_group:$current_mode" != "root:root:440" ]]; then
-        printf '  [FIX] %-28s %s:%s %s  ->  root:root 440\n' "$path" "$current_owner" "$current_group" "$current_mode"
-        targets+=("$path|root|root|440")
+      [[ "$current_mode" != unknown ]] || continue
+    mode="$(tighten "$current_mode" 440)"
+    if [[ "$current_owner:$current_group:$current_mode" != "root:root:$mode" ]]; then
+        printf '  [FIX] %-28s %s:%s %s  ->  root:root %s\n' "$path" "$current_owner" "$current_group" "$current_mode" "$mode"
+        targets+=("$path|root|root|$mode")
         ((changes+=1))
       fi
     done < <(find /etc/sudoers.d -mindepth 1 -maxdepth 1 -type f -print0 2>/dev/null)
@@ -527,9 +535,11 @@ fix_permissions_main() {
     current_owner="$(stat -c '%U' -- "$path" 2>/dev/null || printf unknown)"
     current_group="$(stat -c '%G' -- "$path" 2>/dev/null || printf unknown)"
     current_mode="$(stat -c '%a' -- "$path" 2>/dev/null || printf unknown)"
-    if [[ "$current_owner:$current_group:$current_mode" != "root:root:600" ]]; then
-      printf '  [FIX] %-28s %s:%s %s  ->  root:root 600\n' "$path" "$current_owner" "$current_group" "$current_mode"
-      targets+=("$path|root|root|600"); ((changes+=1))
+    [[ "$current_mode" != unknown ]] || continue
+    mode="$(tighten "$current_mode" 600)"
+    if [[ "$current_owner:$current_group:$current_mode" != "root:root:$mode" ]]; then
+      printf '  [FIX] %-28s %s:%s %s  ->  root:root %s\n' "$path" "$current_owner" "$current_group" "$current_mode" "$mode"
+      targets+=("$path|root|root|$mode"); ((changes+=1))
     fi
   done
   for path in /etc/ssh/ssh_host_*_key.pub /etc/ssh/sshd_config; do
@@ -538,9 +548,11 @@ fix_permissions_main() {
     current_owner="$(stat -c '%U' -- "$path" 2>/dev/null || printf unknown)"
     current_group="$(stat -c '%G' -- "$path" 2>/dev/null || printf unknown)"
     current_mode="$(stat -c '%a' -- "$path" 2>/dev/null || printf unknown)"
-    if [[ "$current_owner:$current_group:$current_mode" != "root:root:644" ]]; then
-      printf '  [FIX] %-28s %s:%s %s  ->  root:root 644\n' "$path" "$current_owner" "$current_group" "$current_mode"
-      targets+=("$path|root|root|644"); ((changes+=1))
+    [[ "$current_mode" != unknown ]] || continue
+    mode="$(tighten "$current_mode" 644)"
+    if [[ "$current_owner:$current_group:$current_mode" != "root:root:$mode" ]]; then
+      printf '  [FIX] %-28s %s:%s %s  ->  root:root %s\n' "$path" "$current_owner" "$current_group" "$current_mode" "$mode"
+      targets+=("$path|root|root|$mode"); ((changes+=1))
     fi
   done
 
@@ -769,6 +781,9 @@ update_components_main() {
   printf '\nUpdate pass completed. Run with --audit-packages and --audit afterward.\n'
 }
 
+WITH_ROOT=0
+if [[ "${1:-}" == "--with-root" ]]; then WITH_ROOT=1; shift; fi
+
 if [[ "${1:-}" == "--audit" ]]; then
   [[ "$#" -eq 1 ]] || die "Usage: $0 [--audit|--fix-permissions]"
   audit_main
@@ -788,6 +803,7 @@ elif [[ "${1:-}" == "--fix-permissions" || "${1:-}" == "--fix-permission" ]]; th
 elif [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
   printf 'Usage: %s [--audit|--audit-packages|--fix-permissions|--update]\n' "$0"
   printf '  no option       Install/configure SecOps-Zsh, then run the local security audit.\n'
+  printf '  --with-root     Install and also configure the root account (off by default).\n'
   printf '  --audit         Run only the read-only local security audit; no installation or changes.\n'
   printf '  --audit-packages Read-only installed-package update and integrity audit.\n'
   printf '  --fix-permissions (or --fix-permission) Preview and optionally repair allowlisted risky system/config file permissions and secure managed Zsh configs.\n'
@@ -842,6 +858,10 @@ backup_file() {
 backup_file "$ZSHRC"
 backup_file "$P10K"
 
+if [[ -d "$OMZ_DIR/.git" ]] && command -v git >/dev/null 2>&1; then
+  [[ "$(git -C "$OMZ_DIR" rev-parse HEAD)" == "$OMZ_COMMIT" ]] \
+    || die "Existing Oh My Zsh is not at the approved commit. Nothing was changed by APT."
+fi
 export DEBIAN_FRONTEND=noninteractive
 log "Refreshing APT package indexes..."
 sudo apt-get update
@@ -954,6 +974,8 @@ OPTIONAL_LOGICAL_PACKAGES=(
 )
 
 for item in "${OPTIONAL_LOGICAL_PACKAGES[@]}"; do
+  # Keep an existing Node.js (e.g. NodeSource); distro npm conflicts with it.
+  if [[ "$item" == Node.js:* || "$item" == npm:* ]] && command -v node >/dev/null 2>&1; then continue; fi
   logical="${item%%:*}"
   candidates="${item#*:}"
   # shellcheck disable=SC2086
@@ -1035,6 +1057,7 @@ clone_plugin https://github.com/romkatv/powerlevel10k.git "$CUSTOM_DIR/themes/po
 clone_plugin https://github.com/zsh-users/zsh-autosuggestions.git "$CUSTOM_DIR/plugins/zsh-autosuggestions" "$ZSH_AUTOSUGGESTIONS_COMMIT"
 clone_plugin https://github.com/zsh-users/zsh-syntax-highlighting.git "$CUSTOM_DIR/plugins/zsh-syntax-highlighting" "$ZSH_SYNTAX_HIGHLIGHTING_COMMIT"
 
+if (( WITH_ROOT )); then
 # Root receives independent, root-owned copies. Never source the regular
 # user's writable Oh My Zsh tree from a privileged shell.
 root_verify_git_checkout() {
@@ -1095,6 +1118,8 @@ clone_root_plugin() {
 clone_root_plugin https://github.com/romkatv/powerlevel10k.git "$ROOT_OMZ_DIR/custom/themes/powerlevel10k" "$P10K_COMMIT"
 clone_root_plugin https://github.com/zsh-users/zsh-autosuggestions.git "$ROOT_OMZ_DIR/custom/plugins/zsh-autosuggestions" "$ZSH_AUTOSUGGESTIONS_COMMIT"
 clone_root_plugin https://github.com/zsh-users/zsh-syntax-highlighting.git "$ROOT_OMZ_DIR/custom/plugins/zsh-syntax-highlighting" "$ZSH_SYNTAX_HIGHLIGHTING_COMMIT"
+
+fi
 
 # Install Ruff and Pytest only through pipx. Never use sudo pip or modify
 # the distribution-managed Python environment (PEP 668 safe).
@@ -1192,6 +1217,7 @@ plugins=(git zsh-autosuggestions zsh-syntax-highlighting)
 
 setopt HIST_IGNORE_DUPS HIST_IGNORE_SPACE SHARE_HISTORY AUTO_CD INTERACTIVE_COMMENTS EXTENDED_GLOB
 
+zstyle ':omz:update' mode disabled
 source "$ZSH/oh-my-zsh.sh"
 [[ -r "$HOME/.p10k.zsh" ]] && source "$HOME/.p10k.zsh"
 
@@ -1237,15 +1263,17 @@ lab-start() {
   local target="$1"
   local session_dir="$HOME/Projects/Pentest-Tools/sessions/$target"
   local started="$(date '+%Y-%m-%d %H:%M:%S')"
-  export LAB_OLD_UMASK="$(umask)"
+  [[ -n "${LAB_OLD_UMASK:-}" ]] || export LAB_OLD_UMASK="$(umask)"
   umask 077
   mkdir -p "$session_dir"/{evidence,logs,scans,notes} || return 1
   chmod 700 "$session_dir" "$session_dir"/{evidence,logs,scans,notes} 2>/dev/null || return 1
   cd "$session_dir" || return 1
   export LAB_TARGET="$target"
   export LAB_STARTED="$started"
+  typeset -g LAB_HIST_START=$HISTCMD
   export LAB_SESSION_DIR="$session_dir"
   typeset -g POWERLEVEL9K_CONTEXT_TEMPLATE="[LAB:$LAB_TARGET] %n@%m"
+  (( $+functions[p10k] )) && p10k reload
   printf 'LAB_TARGET=%q\nLAB_STARTED=%q\nLAB_SESSION_DIR=%q\n' \
     "$LAB_TARGET" "$LAB_STARTED" "$LAB_SESSION_DIR" > "$HOME/.secops-lab-last"
   printf '[LAB] Target: %s\n[LAB] Started: %s\n[LAB] Workspace: %s\n' \
@@ -1278,7 +1306,8 @@ lab-log() {
     log="$LAB_SESSION_DIR/logs/commands-${stamp}-$(printf '%02d' "$sequence").txt"
     (( sequence++ ))
   done
-  fc -ln -1000 | grep -v '^lab-' > "$log"
+  fc -lnL ${LAB_HIST_START:-$HISTCMD} 2>/dev/null | grep -v '^lab-' > "$log"
+  printf 'Review the log before sharing: commands may contain secrets.\n'
   chmod 600 "$log"
   printf 'Saved command history: %s\n' "$log"
 }
@@ -1299,6 +1328,7 @@ lab-end() {
   unset LAB_OLD_UMASK
   unset LAB_TARGET LAB_STARTED LAB_SESSION_DIR
   typeset -g POWERLEVEL9K_CONTEXT_TEMPLATE='%n@%m'
+  (( $+functions[p10k] )) && p10k reload
   printf 'Lab session closed.\n'
 }
 
@@ -1321,6 +1351,7 @@ mv -f -- "$P10K_TMP" "$P10K"
 mv -f -- "$ZSHRC_TMP" "$ZSHRC"
 ZSHRC_TMP=""; P10K_TMP=""
 
+if (( WITH_ROOT )); then
 # Install the same managed Zsh setup into root's private home after safe
 # preflight and backups. Root's independent tree prevents sourcing user-writable code.
 sudo python3 - "$ZSHRC" "$P10K" "$STAMP" <<'PY_ROOT_CONFIG'
@@ -1371,10 +1402,14 @@ for target, data in pending:
     print(f"Installed root-owned private configuration: {target}")
 PY_ROOT_CONFIG
 
+fi
+
 "$ZSH_BIN" -n "$ZSHRC"
 "$ZSH_BIN" -n "$P10K"
-sudo "$ZSH_BIN" -n /root/.zshrc
-sudo "$ZSH_BIN" -n /root/.p10k.zsh
+if (( WITH_ROOT )); then
+  sudo "$ZSH_BIN" -n /root/.zshrc
+  sudo "$ZSH_BIN" -n /root/.p10k.zsh
+fi
 
 # Register Zsh, then set it as the login shell for both accounts.
 if ! grep -Fxq "$ZSH_BIN" /etc/shells; then
@@ -1387,7 +1422,7 @@ if [[ -z "$ROOT_CURRENT_SHELL" ]]; then
 fi
 
 ROOT_SHELL_CHANGED=0
-if [[ "$ROOT_CURRENT_SHELL" != "$ZSH_BIN" ]]; then
+if (( WITH_ROOT )) && [[ "$ROOT_CURRENT_SHELL" != "$ZSH_BIN" ]]; then
   log "Changing root login shell from $ROOT_CURRENT_SHELL to $ZSH_BIN."
   if sudo chsh -s "$ZSH_BIN" root; then
     ROOT_SHELL_CHANGED=1
